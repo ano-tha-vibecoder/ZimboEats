@@ -11,7 +11,7 @@ export default function Orders() {
   const { myOrderIds } = useSession()
   const cart = useCart()
   const nav = useNavigate()
-  const orders = repo.ordersByIds(myOrderIds)
+  const orders = repo.myOrders(myOrderIds)
 
   if (!orders.length)
     return (

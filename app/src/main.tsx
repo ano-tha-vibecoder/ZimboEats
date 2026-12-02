@@ -16,6 +16,8 @@ import CookOrders from './pages/cook/CookOrders'
 import CookMenu from './pages/cook/CookMenu'
 import CookEarnings from './pages/cook/CookEarnings'
 import CookApply from './pages/cook/CookApply'
+import AdminHome from './pages/admin/AdminHome'
+import { repo } from './data/repo'
 
 const router = createBrowserRouter([
   { path: '/welcome', element: <Welcome /> },
@@ -41,8 +43,12 @@ const router = createBrowserRouter([
       { path: '/cook/earnings', element: <CookEarnings /> },
     ],
   },
+  { path: '/admin', element: <AdminHome /> },
   { path: '*', element: <Welcome /> },
 ])
+
+// Live mode: wait for the session + first data load (index.html shows a splash meanwhile).
+await repo.ready.catch((e) => console.error('[zimbo] startup failed', e))
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

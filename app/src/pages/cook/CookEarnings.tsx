@@ -1,14 +1,14 @@
 import { repo, useDbVersion } from '../../data/repo'
-import { useSession } from '../../store/session'
+import { useActiveCook } from './useActiveCook'
 import { fromCents, money, toCents } from '../../lib/format'
 import { CookSwitcher } from './CookOrders'
 
 /** Transparent earnings: what you made, and the 10% Zimbo Eats fee (earned on DELIVERED orders only). */
 export default function CookEarnings() {
   useDbVersion()
-  const { demoCookId } = useSession()
-  const cook = repo.cook(demoCookId)
-  const delivered = cook ? repo.ordersForCook(cook.id).filter((o) => o.status === 'DELIVERED') : []
+  const { cook, gate } = useActiveCook()
+  if (!cook) return <div className="flex-1">{gate}</div>
+  const delivered = repo.ordersForCook(cook.id).filter((o) => o.status === 'DELIVERED')
 
   const sum = (f: (o: (typeof delivered)[number]) => number) => fromCents(delivered.reduce((s, o) => s + toCents(f(o)), 0))
   const food = sum((o) => o.foodSubtotal)
@@ -21,8 +21,8 @@ export default function CookEarnings() {
     <div className="flex-1">
       <header className="flex items-center justify-between bg-stone-900 px-4 py-4 text-white">
         <div>
-          <p className="text-xs text-stone-300">Earnings · all time (demo)</p>
-          <p className="font-bold">{cook?.displayName}</p>
+          <p className="text-xs text-stone-300">Earnings · all time</p>
+          <p className="font-bold">{cook.displayName}</p>
         </div>
         <CookSwitcher />
       </header>
@@ -43,7 +43,7 @@ export default function CookEarnings() {
             <dd>{money(fees)}</dd>
           </div>
           <div className="flex justify-between text-stone-600">
-            <dt>Zimbo Eats fee ({Math.round((cook?.commissionRate ?? 0.1) * 100)}% of food only)</dt>
+            <dt>Zimbo Eats fee ({Math.round(cook.commissionRate * 100)}% of food only)</dt>
             <dd>−{money(commission)}</dd>
           </div>
         </dl>

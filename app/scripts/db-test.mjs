@@ -1,0 +1,269 @@
+// Runs every Supabase migration + seed in an in-process Postgres (PGlite) and tests the
+// business rules and Row Level Security as real roles (anon / authenticated buyer / cook / admin).
+// Supabase-specific pieces (auth schema, auth.uid(), roles) are stubbed minimally.
+// Usage: pnpm db:test
+import { PGlite } from '@electric-sql/pglite'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'supabase')
+const db = new PGlite()
+
+await db.exec(`
+  create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
+  create schema auth;
+  create table auth.users (id uuid primary key, email text, is_anonymous boolean not null default false, created_at timestamptz default now());
+  create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+  grant usage on schema public, auth to anon, authenticated;
+  grant execute on function auth.uid() to anon, authenticated;
+`)
+
+for (const f of readdirSync(join(root, 'migrations')).sort()) {
+  try {
+    await db.exec(readFileSync(join(root, 'migrations', f), 'utf8'))
+  } catch (e) {
+    console.error(`✗ migration ${f} failed:`, e.message)
+    process.exit(1)
+  }
+  console.log(`✓ migration ${f}`)
+}
+await db.exec(readFileSync(join(root, 'seed.sql'), 'utf8'))
+console.log('✓ seed.sql')
+
+// Make every demo cook open regardless of when the tests run.
+await db.exec(`update public.cooks set serves_from = '00:00', serves_until = '23:59:59'`)
+
+// ---------- helpers ----------
+const BUYER = '11111111-1111-4111-8111-111111111111'
+const BUYER2 = '22222222-2222-4222-8222-222222222222'
+const ADMIN = '33333333-3333-4333-8333-333333333333'
+const APPLICANT = '44444444-4444-4444-8444-444444444444'
+const COOK_KUDA = '00000000-0000-4000-8000-000000000002'
+const COOK_RUDO = '00000000-0000-4000-8000-000000000003'
+await db.exec(`insert into auth.users (id, is_anonymous) values ('${BUYER}', true), ('${BUYER2}', true), ('${ADMIN}', false), ('${APPLICANT}', false);
+               insert into public.admins (user_id, role) values ('${ADMIN}', 'SUPER');`)
+
+/** Run SQL as a role + user inside a transaction (like a PostgREST request). */
+async function as(uid, sql, params = []) {
+  return db.transaction(async (tx) => {
+    await tx.query(`select set_config('role', $1, true), set_config('request.jwt.claim.sub', $2, true)`, [uid ? 'authenticated' : 'anon', uid ?? ''])
+    return (await tx.query(sql, params)).rows
+  })
+}
+
+let passed = 0
+let failed = 0
+async function test(name, fn) {
+  try {
+    await fn()
+    passed++
+    console.log(`  ✓ ${name}`)
+  } catch (e) {
+    failed++
+    console.log(`  ✗ ${name}\n      ${e.message}`)
+  }
+}
+function eq(a, b, msg = '') {
+  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg} expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`)
+}
+async function rejects(p, re) {
+  try {
+    await p
+  } catch (e) {
+    if (re && !re.test(e.message)) throw new Error(`wrong error: ${e.message}`)
+    return
+  }
+  throw new Error('expected an error, but it succeeded')
+}
+
+const cookId = async (owner) => (await db.query(`select id from public.cooks where owner_id = $1`, [owner])).rows[0].id
+const item = async (name) => (await db.query(`select id, plates_left from public.menu_items where name = $1`, [name])).rows[0]
+const kuda = await cookId(COOK_KUDA)
+const rudo = await cookId(COOK_RUDO)
+const bowl = await item('Rice & chicken bowl')
+const muffin = await item('Chocolate muffin')
+
+const place = (uid, key, cook, lines, opts = {}) =>
+  as(
+    uid,
+    `select * from public.place_order($1, $2, $3::jsonb, $4, $5, $6::public.fulfilment, $7, $8, $9, $10::public.payment_method)`,
+    [key, cook, JSON.stringify(lines), opts.name ?? 'Test Buyer', opts.phone ?? '077 123 4567', opts.fulfilment ?? 'DELIVERY',
+     opts.fulfilment === 'PICKUP' ? null : opts.spot ?? 'cut-hostels', opts.details ?? 'Block C room 14', opts.notes ?? '', opts.pay ?? 'CASH'],
+  ).then((r) => r[0])
+
+const move = (uid, orderId, to, reason = null) =>
+  as(uid, `select * from public.transition_order($1, $2::public.order_status, $3)`, [orderId, to, reason]).then((r) => r[0])
+
+// ---------- tests ----------
+console.log('\nPublic access (anon)')
+await test('anon sees approved cooks and menus', async () => {
+  eq((await as(null, `select count(*)::int n from public.cooks`))[0].n, 4)
+  eq((await as(null, `select count(*)::int n from public.menu_items`))[0].n, 13)
+})
+await test('anon cannot read cook private data', () => rejects(as(null, `select * from public.cook_private`), /permission denied/))
+await test('anon cannot read orders', () => rejects(as(null, `select * from public.orders`), /permission denied/))
+await test('anon cannot place orders', () => rejects(place(null, 'anon-key-123', kuda, [{ menu_item_id: bowl.id, qty: 1 }]), /permission denied/))
+
+console.log('\nPlacing orders')
+let o1
+await test('buyer places a delivery order; totals, commission and snapshots are server-computed', async () => {
+  o1 = await place(BUYER, 'key-order-0001', kuda, [{ menu_item_id: bowl.id, qty: 2 }], { pay: 'ECOCASH_DIRECT' })
+  eq([o1.status, o1.payment_status, o1.buyer_phone], ['PENDING', 'AWAITING_TRANSFER', '+263771234567'])
+  eq([Number(o1.food_subtotal), Number(o1.delivery_fee), Number(o1.total), Number(o1.commission_amount)], [6, 0.3, 6.3, 0.6])
+  eq(o1.payee_number, null, 'payee number hidden until accepted:')
+  eq(/^ZE-[A-Z2-9]{4}$/.test(o1.code), true, 'order code format')
+})
+await test('plates are reserved', async () => eq((await item('Rice & chicken bowl')).plates_left, bowl.plates_left - 2))
+await test('same idempotency key returns the same order (double tap)', async () => {
+  const again = await place(BUYER, 'key-order-0001', kuda, [{ menu_item_id: bowl.id, qty: 2 }], { pay: 'ECOCASH_DIRECT' })
+  eq(again.id, o1.id)
+  eq((await item('Rice & chicken bowl')).plates_left, bowl.plates_left - 2, 'no double reservation:')
+})
+await test('client-supplied price is impossible (price comes from menu)', async () => {
+  const items = await as(BUYER, `select unit_price from public.order_items where order_id = $1`, [o1.id])
+  eq(Number(items[0].unit_price), 3)
+})
+await test('rejects more plates than are left', () =>
+  rejects(place(BUYER2, 'key-too-many', kuda, [{ menu_item_id: bowl.id, qty: 99 }]), /Only \d+ plate|Invalid quantity/))
+await test('rejects item from a different cook', () =>
+  rejects(place(BUYER2, 'key-wrong-cook', rudo, [{ menu_item_id: bowl.id, qty: 1 }]), /no longer available/))
+await test('rejects invalid phone number', () =>
+  rejects(place(BUYER2, 'key-bad-phone', kuda, [{ menu_item_id: bowl.id, qty: 1 }], { phone: '12345' }), /valid Zimbabwe mobile/))
+await test('rejects drop spot the cook does not serve', () =>
+  rejects(place(BUYER2, 'key-bad-spot', kuda, [{ menu_item_id: bowl.id, qty: 1 }], { spot: 'nope' }), /deliver to that spot/))
+await test('rejects payment method the cook does not accept', () =>
+  rejects(place(BUYER2, 'key-bad-pay', rudo, [{ menu_item_id: muffin.id, qty: 1 }], { pay: 'INNBUCKS_DIRECT' }), /Payment method/))
+await test('rejects when cook is closed', async () => {
+  await as(COOK_RUDO, `update public.cooks set accepting_orders = false where id = $1`, [rudo])
+  await rejects(place(BUYER2, 'key-closed', rudo, [{ menu_item_id: muffin.id, qty: 1 }]), /not taking orders/)
+  await as(COOK_RUDO, `update public.cooks set accepting_orders = true where id = $1`, [rudo])
+})
+await test('buyers cannot insert or update orders directly', async () => {
+  await rejects(as(BUYER, `update public.orders set status = 'DELIVERED' where id = $1`, [o1.id]), /permission denied/)
+  await rejects(as(BUYER, `update public.orders set total = 0.01 where id = $1`, [o1.id]), /permission denied/)
+})
+
+console.log('\nVisibility')
+await test('buyer sees only own orders', async () => {
+  eq((await as(BUYER, `select count(*)::int n from public.orders`))[0].n, 1)
+  eq((await as(BUYER2, `select count(*)::int n from public.orders`))[0].n, 0)
+})
+await test("cook sees own orders but not another cook's", async () => {
+  eq((await as(COOK_KUDA, `select count(*)::int n from public.orders`))[0].n, 1)
+  eq((await as(COOK_RUDO, `select count(*)::int n from public.orders`))[0].n, 0)
+})
+await test('admin sees everything', async () => eq((await as(ADMIN, `select count(*)::int n from public.orders`))[0].n, 1))
+
+console.log('\nOrder lifecycle + wallet payment')
+await test('buyer cannot accept their own order', () => rejects(move(BUYER, o1.id, 'ACCEPTED'), /Can't move/))
+await test('other cook cannot accept it', () => rejects(move(COOK_RUDO, o1.id, 'ACCEPTED'), /Order not found|Can't move/))
+await test('buyer cannot submit payment before acceptance', () =>
+  rejects(as(BUYER, `select public.submit_payment_reference($1, 'MP123.456')`, [o1.id]), /only after the cook accepts/))
+await test('cook accepts → EcoCash number revealed to buyer', async () => {
+  const o = await move(COOK_KUDA, o1.id, 'ACCEPTED')
+  eq([o.status, o.payee_number], ['ACCEPTED', '+263770000002'])
+})
+await test('cannot skip steps (ACCEPTED → DELIVERED)', () => rejects(move(COOK_KUDA, o1.id, 'DELIVERED'), /Can't move/))
+await test('buyer submits reference → AWAITING_CONFIRMATION (not confirmed)', async () => {
+  const [o] = await as(BUYER, `select * from public.submit_payment_reference($1, 'MP241202.1234.A1')`, [o1.id])
+  eq(o.payment_status, 'AWAITING_CONFIRMATION')
+})
+await test('buyer cannot confirm their own payment', () =>
+  rejects(as(BUYER, `select public.cook_confirm_payment($1, true)`, [o1.id]), /Order not found/))
+await test('cook confirms receipt → CONFIRMED', async () => {
+  const [o] = await as(COOK_KUDA, `select * from public.cook_confirm_payment($1, true)`, [o1.id])
+  eq(o.payment_status, 'CONFIRMED')
+})
+await test('cook progresses PREPARING → OUT_FOR_DELIVERY → DELIVERED with timestamps', async () => {
+  await move(COOK_KUDA, o1.id, 'PREPARING')
+  await move(COOK_KUDA, o1.id, 'OUT_FOR_DELIVERY')
+  const o = await move(COOK_KUDA, o1.id, 'DELIVERED')
+  eq([o.status, !!o.accepted_at, !!o.preparing_at, !!o.dispatched_at, !!o.delivered_at, !!o.closed_at], ['DELIVERED', true, true, true, true, true])
+})
+await test('full status history recorded', async () => {
+  const ev = await as(BUYER, `select to_status, actor_kind from public.order_events where order_id = $1 order by id`, [o1.id])
+  eq(ev.map((e) => `${e.actor_kind}:${e.to_status}`), ['BUYER:PENDING', 'COOK:ACCEPTED', 'COOK:PREPARING', 'COOK:OUT_FOR_DELIVERY', 'COOK:DELIVERED'])
+})
+await test('buyer rates once; cook rating aggregate updates', async () => {
+  const before = (await db.query(`select rating_sum, rating_count from public.cooks where id = $1`, [kuda])).rows[0]
+  await as(BUYER, `select public.rate_order($1, 5, 'Lekker!')`, [o1.id])
+  const after = (await db.query(`select rating_sum, rating_count from public.cooks where id = $1`, [kuda])).rows[0]
+  eq([after.rating_sum - before.rating_sum, after.rating_count - before.rating_count], [5, 1])
+  await rejects(as(BUYER, `select public.rate_order($1, 1)`, [o1.id]), /Already rated/)
+})
+
+console.log('\nCash, rejection, cancellation')
+await test('cash pickup: delivered marks cash collected', async () => {
+  const o = await place(BUYER2, 'key-cash-pickup', rudo, [{ menu_item_id: muffin.id, qty: 3 }], { fulfilment: 'PICKUP' })
+  eq([o.drop_spot_name, o.drop_details, Number(o.delivery_fee)], ['Library entrance', '', 0])
+  await move(COOK_RUDO, o.id, 'ACCEPTED')
+  await move(COOK_RUDO, o.id, 'PREPARING')
+  await move(COOK_RUDO, o.id, 'READY_FOR_PICKUP')
+  const done = await move(COOK_RUDO, o.id, 'DELIVERED')
+  eq(done.payment_status, 'CONFIRMED')
+})
+await test('reject needs a reason and releases plates', async () => {
+  const before = (await item('Chocolate muffin')).plates_left
+  const o = await place(BUYER2, 'key-reject-me', rudo, [{ menu_item_id: muffin.id, qty: 2 }])
+  eq((await item('Chocolate muffin')).plates_left, before - 2)
+  await rejects(move(COOK_RUDO, o.id, 'REJECTED'), /reason is required/)
+  const r = await move(COOK_RUDO, o.id, 'REJECTED', 'Sold out')
+  eq([r.status, r.payment_status], ['REJECTED', 'VOID'])
+  eq((await item('Chocolate muffin')).plates_left, before)
+})
+await test('buyer can cancel while PENDING only', async () => {
+  const o = await place(BUYER2, 'key-cancel-me', rudo, [{ menu_item_id: muffin.id, qty: 1 }])
+  eq((await move(BUYER2, o.id, 'CANCELLED')).status, 'CANCELLED')
+  const o2 = await place(BUYER2, 'key-cancel-late', rudo, [{ menu_item_id: muffin.id, qty: 1 }])
+  await move(COOK_RUDO, o2.id, 'ACCEPTED')
+  await rejects(move(BUYER2, o2.id, 'CANCELLED'), /Can't move/)
+  eq((await move(ADMIN, o2.id, 'CANCELLED', 'Buyer called support')).status, 'CANCELLED')
+  eq((await as(ADMIN, `select count(*)::int n from public.audit_log where action = 'order.transition'`))[0].n, 1)
+})
+await test('max 2 active orders per buyer', async () => {
+  await place(BUYER2, 'key-active-1', rudo, [{ menu_item_id: muffin.id, qty: 1 }])
+  await place(BUYER2, 'key-active-2', rudo, [{ menu_item_id: muffin.id, qty: 1 }])
+  await rejects(place(BUYER2, 'key-active-3', rudo, [{ menu_item_id: muffin.id, qty: 1 }]), /active orders/)
+})
+
+console.log('\nCooks: listing guards, applications, approval')
+await test('cook can edit own listing and menu', async () => {
+  await as(COOK_RUDO, `update public.cooks set bio = 'Fresh daily' where id = $1`, [rudo])
+  await as(COOK_RUDO, `update public.menu_items set plates_left = 40 where id = $1`, [muffin.id])
+  eq((await item('Chocolate muffin')).plates_left, 40)
+})
+await test('cook cannot verify/approve themselves or change commission', async () => {
+  await rejects(as(COOK_RUDO, `update public.cooks set is_verified = true where id = $1`, [rudo]), /permission denied|can't change/)
+  await rejects(as(COOK_RUDO, `update public.cooks set commission_rate = 0 where id = $1`, [rudo]), /permission denied|can't change/)
+  await rejects(as(COOK_RUDO, `update public.cooks set status = 'APPROVED' where id = $1`, [rudo]), /permission denied|can't change/)
+})
+await test("cook cannot edit another cook's menu", async () => {
+  const rows = await as(COOK_RUDO, `update public.menu_items set price = 0.01 where id = $1 returning id`, [bowl.id])
+  eq(rows.length, 0)
+})
+let applied
+await test('new user applies → PENDING, invisible to public', async () => {
+  ;[applied] = await as(APPLICANT, `select * from public.apply_as_cook('cut', 'Gogo''s Pots', 'Nyasha Moyo', '0712345678', true, 'C21001234', 'sadza, stew', 'Main gate', '0772222222', true, true)`)
+  eq(applied.status, 'PENDING_APPROVAL')
+  eq((await as(null, `select count(*)::int n from public.cooks where id = $1`, [applied.id]))[0].n, 0)
+  eq((await as(APPLICANT, `select count(*)::int n from public.cooks where id = $1`, [applied.id]))[0].n, 1)
+  await rejects(as(APPLICANT, `select public.apply_as_cook('cut','X','Y Z','0712345678',false,null,'','','',true,true)`), /already applied/)
+})
+await test('only admins can approve; approval is audited', async () => {
+  await rejects(as(APPLICANT, `select public.admin_review_cook($1, 'APPROVED')`, [applied.id]), /Admins only/)
+  const [c] = await as(ADMIN, `select * from public.admin_review_cook($1, 'APPROVED', 'Taste test passed', true)`, [applied.id])
+  eq([c.status, c.is_verified, !!c.approved_at], ['APPROVED', true, true])
+  eq((await as(null, `select count(*)::int n from public.cooks where id = $1`, [applied.id]))[0].n, 1)
+})
+await test("applicant's private data stays private", async () => {
+  eq((await as(BUYER, `select count(*)::int n from public.cook_private`))[0].n, 0)
+  eq((await as(APPLICANT, `select student_number from public.cook_private`))[0].student_number, 'C21001234')
+})
+await test('audit log is admin-only', async () => {
+  eq((await as(BUYER, `select count(*)::int n from public.audit_log`))[0].n, 0)
+  await rejects(as(BUYER, `select public.log_audit('x','y','z')`), /permission denied/)
+})
+
+console.log(`\n${passed} passed, ${failed} failed`)
+process.exit(failed ? 1 : 0)

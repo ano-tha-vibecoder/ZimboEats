@@ -12,7 +12,6 @@ export default function OrderTracking() {
   const order = repo.order(id)
   if (!order) return <EmptyState emoji="🧾" title="Order not found" />
 
-  const cook = repo.cook(order.cookId)
   const { title, detail } = buyerStatusText(order)
   const steps = timelineSteps(order)
   const reached = new Set(order.history.map((h) => h.to))
@@ -44,23 +43,23 @@ export default function OrderTracking() {
         )}
       </section>
 
-      <PaymentPanel order={order} ecocash={cook?.ecocashNumber} innbucks={cook?.innbucksNumber} />
+      <PaymentPanel order={order} />
 
       <section className="mt-3 bg-white p-4 text-sm">
         <p className="text-xs font-semibold uppercase text-stone-500">{order.fulfilment === 'PICKUP' ? 'Collect from' : 'Dropping at'}</p>
         <p className="font-semibold">{order.dropSpotName}</p>
         {order.dropDetails && <p className="text-stone-600">{order.dropDetails}</p>}
-        {cook && isActive(order) && (
+        {order.cookPhone && isActive(order) && (
           <div className="mt-3 grid grid-cols-2 gap-2">
             <a
               className="rounded-xl bg-[#25D366] py-2.5 text-center font-semibold text-white"
-              href={waLink(cook.whatsapp, `Hi ${cook.ownerFirstName}, it's about my Zimbo Eats order ${order.code}.`)}
+              href={waLink(order.cookPhone, `Hi, it's about my Zimbo Eats order ${order.code}.`)}
               target="_blank"
               rel="noreferrer"
             >
               WhatsApp cook
             </a>
-            <a className="rounded-xl py-2.5 text-center font-semibold ring-1 ring-stone-300" href={`tel:${cook.whatsapp}`}>
+            <a className="rounded-xl py-2.5 text-center font-semibold ring-1 ring-stone-300" href={`tel:${order.cookPhone}`}>
               Call cook
             </a>
           </div>
@@ -99,11 +98,11 @@ export default function OrderTracking() {
   )
 }
 
-function PaymentPanel({ order, ecocash, innbucks }: { order: Order; ecocash?: string; innbucks?: string }) {
+function PaymentPanel({ order }: { order: Order }) {
   const [ref, setRef] = useState('')
   const [err, setErr] = useState<string | null>(null)
   const wallet = order.paymentMethod !== 'CASH'
-  const number = order.paymentMethod === 'ECOCASH_DIRECT' ? ecocash : innbucks
+  const number = order.payeeNumber
   const canPayNow = wallet && order.paymentStatus === 'AWAITING_TRANSFER' && ['ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY'].includes(order.status)
   const tone =
     order.paymentStatus === 'CONFIRMED' ? 'bg-brand-50 text-brand-800' : order.paymentStatus === 'DISPUTED' ? 'bg-red-50 text-red-800' : 'bg-amber-50 text-amber-900'

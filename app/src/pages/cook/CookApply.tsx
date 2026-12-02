@@ -1,14 +1,21 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { campuses } from '../../data/seed'
+import { repo, RepoError, useDbVersion } from '../../data/repo'
+import { EmailSignIn } from '../../components/EmailSignIn'
 import { normaliseZwPhone } from '../../lib/format'
 import { Button, Field, PageHeader, inputCls } from '../../components/ui'
 
 /**
  * Cook application (PRD M-01, adapted for student/home cooks).
- * PROTOTYPE: saves on this device only. In Stage 4b it writes a PENDING_APPROVAL cook row + ID upload to Supabase.
+ * Live: requires an email sign-in, then apply_as_cook() creates a PENDING_APPROVAL kitchen + private details.
+ * Demo: saved on this device only.
  */
 export default function CookApply() {
+  useDbVersion()
+  const campuses = repo.campuses()
+  const auth = repo.auth()
+  const [submitErr, setSubmitErr] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const [f, setF] = useState({
     kitchenName: '',
     fullName: '',
@@ -41,7 +48,11 @@ export default function CookApply() {
             Next we check your ID{f.isStudent ? ' and student card' : ''}, then do a quick taste test and kitchen check. Once you're approved, you can set your menu and start
             taking orders.
           </p>
-          <p className="mt-4 rounded-xl bg-amber-50 p-3 text-xs text-amber-900">Prototype: this application is saved on this device only. It is not sent anywhere yet.</p>
+          {repo.mode === 'demo' ? (
+            <p className="mt-4 rounded-xl bg-amber-50 p-3 text-xs text-amber-900">Demo mode: this application is saved on this device only.</p>
+          ) : (
+            <p className="mt-4 text-sm text-stone-600">Track your status anytime in the cook dashboard.</p>
+          )}
           <Link to="/" className="mt-6 inline-block font-semibold text-brand-700">
             Back home
           </Link>
@@ -64,16 +75,27 @@ export default function CookApply() {
         </ol>
       </section>
 
+      {repo.mode === 'live' && auth.isAnonymous ? (
+        <div className="p-4">
+          <EmailSignIn intro="First, sign in with your email. You'll use it to manage your kitchen and orders." />
+        </div>
+      ) : (
       <form
         className="space-y-3 bg-white p-4"
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault()
           setTouched(true)
           if (!valid) return
-          const apps = JSON.parse(localStorage.getItem('ze.applications') ?? '[]')
-          apps.push({ ...f, phone: normaliseZwPhone(f.phone), submittedAt: new Date().toISOString(), status: 'PENDING_APPROVAL' })
-          localStorage.setItem('ze.applications', JSON.stringify(apps))
-          setDone(true)
+          setBusy(true)
+          setSubmitErr(null)
+          try {
+            await repo.applyAsCook({ ...f, kitchenName: f.kitchenName, fullName: f.fullName })
+            setDone(true)
+          } catch (err) {
+            setSubmitErr(err instanceof RepoError ? err.message : 'Could not submit. Check your connection.')
+          } finally {
+            setBusy(false)
+          }
         }}
       >
         <Field label="Kitchen name" hint="What buyers will see, e.g. “Chef Kuda's Rice Bowls”" error={err(!f.kitchenName.trim(), 'Required')}>
@@ -122,10 +144,16 @@ export default function CookApply() {
           <span>I agree to pay the 10% Zimbo Eats fee on completed food orders, settled weekly.</span>
         </label>
         {touched && (!f.hygiene || !f.terms) && <p className="text-xs text-red-700">Please tick both boxes.</p>}
-        <Button type="submit" block>
-          Submit application
+        {submitErr && (
+          <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-800">
+            {submitErr}
+          </p>
+        )}
+        <Button type="submit" block disabled={busy}>
+          {busy ? 'Submitting…' : 'Submit application'}
         </Button>
       </form>
+      )}
     </div>
   )
 }

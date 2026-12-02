@@ -1,7 +1,6 @@
 import { useEffect } from 'react'
 import { useLocation, useParams } from 'react-router'
 import { repo, useDbVersion } from '../../data/repo'
-import { dropSpots } from '../../data/seed'
 import type { MenuItem } from '../../data/types'
 import { useCart } from '../../store/cart'
 import { useSession } from '../../store/session'
@@ -30,7 +29,7 @@ export default function Kitchen() {
   const menu = repo.menuFor(cook.id)
   const groups = [...new Set(menu.map((m) => m.category))]
   const myOpt = cook.delivery.find((d) => d.dropSpotId === dropSpotId)
-  const mySpot = dropSpots.find((s) => s.id === dropSpotId)
+  const mySpot = repo.dropSpots(cook.campusId).find((s) => s.id === dropSpotId)
   const share = () => {
     const url = `${location.origin}/kitchen/${cook.id}`
     if (navigator.share) navigator.share({ title: cook.displayName, text: `Order from ${cook.displayName} on Zimbo Eats`, url }).catch(() => {})

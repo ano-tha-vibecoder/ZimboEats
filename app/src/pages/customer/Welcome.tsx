@@ -1,10 +1,12 @@
 import { useNavigate } from 'react-router'
-import { campuses } from '../../data/seed'
+import { repo, useDbVersion } from '../../data/repo'
 import { useSession } from '../../store/session'
 import { Badge } from '../../components/ui'
 
 /** First run: pick your campus. Campuses that aren't live yet collect waitlist demand (useful for choosing campus #2). */
 export default function Welcome() {
+  useDbVersion()
+  const campuses = repo.campuses()
   const { setCampus, joinWaitlist, waitlist } = useSession()
   const nav = useNavigate()
 
@@ -34,7 +36,10 @@ export default function Welcome() {
                 if (c.isLive) {
                   setCampus(c.id)
                   nav('/', { replace: true })
-                } else joinWaitlist(c.id)
+                } else {
+                  joinWaitlist(c.id)
+                  void repo.joinWaitlist(c.id).catch(() => {})
+                }
               }}
               className="flex w-full items-center justify-between rounded-2xl bg-white px-4 py-3 text-left text-stone-900"
             >

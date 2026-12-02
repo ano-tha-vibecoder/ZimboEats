@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react'
 import { Navigate, useNavigate } from 'react-router'
 import { repo, RepoError, useDbVersion } from '../../data/repo'
-import { dropSpots } from '../../data/seed'
 import type { PaymentMethod } from '../../data/types'
 import { useCart } from '../../store/cart'
 import { useSession } from '../../store/session'
@@ -77,7 +76,7 @@ export default function Checkout() {
     }
   }
 
-  const deliverable = dropSpots.filter((d) => cook.delivery.some((o) => o.dropSpotId === d.id))
+  const deliverable = repo.dropSpots(cook.campusId).filter((d) => cook.delivery.some((o) => o.dropSpotId === d.id))
 
   return (
     <div className="pb-24">

@@ -36,7 +36,7 @@ export interface Cook {
   emoji: string // low-data cover art until photos are uploaded
   isStudent: boolean
   isVerified: boolean // student ID / national ID checked by admin
-  status: 'PENDING_APPROVAL' | 'APPROVED' | 'SUSPENDED'
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'SUSPENDED'
   acceptingOrders: boolean // the cook's "I'm cooking now" switch
   servesFrom: string // "11:30"
   servesUntil: string // "20:00"
@@ -44,9 +44,10 @@ export interface Cook {
   allowsPickup: boolean
   delivery: CookDeliveryOption[]
   paymentMethods: PaymentMethod[]
-  ecocashNumber?: string // shown to buyer only after the cook accepts
+  // DEMO MODE ONLY: in live mode these live in cook_private and reach buyers via order snapshots.
+  ecocashNumber?: string
   innbucksNumber?: string
-  whatsapp: string // +2637XXXXXXXX
+  whatsapp?: string
   ratingSum: number
   ratingCount: number
   tags: string[]
@@ -107,6 +108,7 @@ export interface Order {
   campusId: string
   cookId: string
   cookName: string
+  cookPhone: string // snapshot at order time (WhatsApp/call the cook)
   buyerName: string
   buyerPhone: string
   fulfilment: 'DELIVERY' | 'PICKUP'
@@ -124,6 +126,7 @@ export interface Order {
   paymentMethod: PaymentMethod
   paymentStatus: PaymentStatus
   paymentReference: string | null
+  payeeNumber: string | null // wallet number revealed only after the cook accepts
   status: OrderStatus
   history: StatusEvent[]
   createdAt: string

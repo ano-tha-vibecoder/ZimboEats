@@ -21,3 +21,11 @@
 - Verified in Chrome: a full EcoCash order (place → accept → reference → cook confirms → cook → on the way → delivered → earnings $1.65 / owed $0.15) plus a cash pickup order. Build and lint are clean. JS is 120 KB gzipped.
   - Fixed during testing: the post-checkout redirect race, pickup orders keeping hostel details, and payment label wording.
 - **Next:** Stage 2 Supabase schema with RLS and order RPCs → swap the LocalRepo for a SupabaseRepo with phone OTP auth. Then the admin dashboard (approve cooks, view orders), complaints, and real drop spots (D-24).
+
+## 2026-12-02 (later): Supabase backend live (zimbo-eats-dev, London)
+- Migrations 0001–0005 + dev seed applied to project `rvshebbyhdxrrknrcqur`. 40/40 PGlite DB tests pass (`pnpm db:test`).
+- Live smoke test (in a rolled-back transaction): anonymous buyer → place_order → cook accepts (EcoCash number revealed) → buyer submits ref → cook confirms → delivered. Commission $0.10 on $1.00. RLS blocked direct order edits.
+- Frontend: `repo.ts` picks LIVE (Supabase) when `app/.env.local` has URL + publishable key, else DEMO (localStorage). Live mode: silent anonymous buyer session, email-code sign-in for cooks/admins, realtime refresh, cook dashboard scoped to the signed-in cook's own kitchen, cook application → `apply_as_cook`, `/admin` approval page.
+- BLOCKER: enable **Anonymous sign-ins** in Supabase → Authentication → Sign In / Providers. Until then buyers can't get a session.
+- To make yourself admin: sign in once via /admin, then run `insert into admins (user_id, role) select id, 'SUPER' from auth.users where email = '<you>';` in the SQL editor.
+- Advisor warnings left on purpose: RPCs are SECURITY DEFINER and check the caller themselves. Leaked-password protection is irrelevant (no passwords used).

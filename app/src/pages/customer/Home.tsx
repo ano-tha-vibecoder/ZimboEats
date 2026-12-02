@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { Link, Navigate } from 'react-router'
 import { repo, useDbVersion } from '../../data/repo'
-import { campuses, dropSpots } from '../../data/seed'
 import type { MenuItem } from '../../data/types'
 import { useSession } from '../../store/session'
 import { CookCard } from '../../components/CookCard'
@@ -31,8 +30,8 @@ export default function Home() {
   const [cat, setCat] = useState<(typeof categories)[number]>('All')
   const [spotOpen, setSpotOpen] = useState(false)
 
-  const campus = campuses.find((c) => c.id === campusId)
-  const spots = dropSpots.filter((s) => s.campusId === campusId)
+  const campus = repo.campuses().find((c) => c.id === campusId)
+  const spots = campusId ? repo.dropSpots(campusId) : []
   const spot = spots.find((s) => s.id === dropSpotId)
 
   const cooks = campusId ? repo.cooksForCampus(campusId) : []
@@ -63,7 +62,7 @@ export default function Home() {
           <Link to="/welcome" className="text-xs font-semibold text-brand-100">
             📍 {campus.shortName} · change
           </Link>
-          <Badge tone="amber">Demo data</Badge>
+          {repo.mode === 'demo' && <Badge tone="amber">Demo data</Badge>}
         </div>
         <button onClick={() => setSpotOpen(true)} className="mt-1 text-left">
           <span className="block text-xs text-brand-100">Drop-off at</span>

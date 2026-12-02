@@ -1,21 +1,21 @@
 import { repo, useDbVersion } from '../../data/repo'
-import { useSession } from '../../store/session'
+import { useActiveCook } from './useActiveCook'
 import { money } from '../../lib/format'
 import { CookSwitcher } from './CookOrders'
 
 /** "Today's menu": the cook's daily routine. Set how many plates you cooked and flip items on/off. */
 export default function CookMenu() {
   useDbVersion()
-  const { demoCookId } = useSession()
-  const cook = repo.cook(demoCookId)
-  const menu = cook ? repo.menuFor(cook.id) : []
+  const { cook, gate } = useActiveCook()
+  if (!cook) return <div className="flex-1">{gate}</div>
+  const menu = repo.menuFor(cook.id)
 
   return (
     <div className="flex-1">
       <header className="flex items-center justify-between bg-stone-900 px-4 py-4 text-white">
         <div>
           <p className="text-xs text-stone-300">Today's menu</p>
-          <p className="font-bold">{cook?.displayName}</p>
+          <p className="font-bold">{cook.displayName}</p>
         </div>
         <CookSwitcher />
       </header>

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { repo, RepoError, useDbVersion } from '../../data/repo'
-import { cooks as seedCooks } from '../../data/seed'
 import type { Order } from '../../data/types'
 import { useSession } from '../../store/session'
+import { useActiveCook } from './useActiveCook'
 import { money, prettyPhone, timeAgo, waLink } from '../../lib/format'
 import { cookNextSteps, isActive, paymentLabel, REJECT_REASONS } from '../../lib/orderFlow'
 import { Badge, Button, EmptyState, Sheet } from '../../components/ui'
@@ -29,6 +29,7 @@ function beep() {
 
 export function CookSwitcher() {
   const { demoCookId, setDemoCook } = useSession()
+  if (repo.mode !== 'demo') return null
   return (
     <select
       value={demoCookId}
@@ -36,7 +37,7 @@ export function CookSwitcher() {
       className="rounded-lg bg-white/15 px-2 py-1 text-xs text-white"
       aria-label="Demo: act as cook"
     >
-      {seedCooks.map((c) => (
+      {repo.cooksForCampus('cut').map((c) => (
         <option key={c.id} value={c.id} className="text-stone-900">
           {c.displayName}
         </option>
@@ -47,8 +48,7 @@ export function CookSwitcher() {
 
 export default function CookOrders() {
   useDbVersion()
-  const { demoCookId } = useSession()
-  const cook = repo.cook(demoCookId)
+  const { cook, gate } = useActiveCook()
   const orders = cook ? repo.ordersForCook(cook.id) : []
   const [tab, setTab] = useState<'new' | 'active' | 'done'>('new')
   const pending = orders.filter((o) => o.status === 'PENDING')
@@ -66,14 +66,14 @@ export default function CookOrders() {
     pending.forEach((o) => seen.current.add(o.id))
   }, [pending])
 
-  if (!cook) return <EmptyState emoji="👩🏾‍🍳" title="No cook selected" />
+  if (!cook) return <div className="flex-1">{gate}</div>
   const list = tab === 'new' ? pending : tab === 'active' ? active : done
 
   return (
     <div className="flex-1">
       <header className="bg-stone-900 px-4 pt-4 pb-4 text-white">
         <div className="flex items-center justify-between">
-          <p className="text-xs text-stone-300">Cook dashboard · demo</p>
+          <p className="text-xs text-stone-300">Cook dashboard{repo.mode === 'demo' ? ' · demo' : ''}</p>
           <CookSwitcher />
         </div>
         <p className="mt-1 text-lg font-bold">
