@@ -51,7 +51,7 @@ export function BuyerLiveCard({ order: o }: { order: Order }) {
   return (
     <section className="card overflow-hidden">
       {onTheWay && (
-        <div className="relative">
+        <div className="relative isolate">
           <Suspense fallback={<MapFallback className="h-72 sm:h-96" />}>
             <LiveMap
               className="h-72 sm:h-96"
