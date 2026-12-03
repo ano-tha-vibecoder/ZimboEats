@@ -5,9 +5,10 @@
  * Changes sync across tabs via the `storage` event. Nothing here is a real payment confirmation.
  */
 import { campuses as seedCampuses, cooks as seedCooks, dropSpots as seedSpots, menuItems as seedMenu } from './seed'
-import type { CheckoutInput, Cook, MenuItem, Order, OrderLine, OrderStatus } from './types'
+import type { CheckoutInput, Cook, LivePoint, LocationParty, MenuItem, Order, OrderLine, OrderStatus, Rider, RiderJob } from './types'
 import { RepoError, type Repo } from './repoTypes'
 import { canTransition } from '../lib/orderFlow'
+import { bearing, demoKitchenPosition, lerp, pinFromDetails, spotPosition } from '../lib/geo'
 import { fromCents, isWithinHours, newId, normaliseZwPhone, orderCode, roundMoney, toCents } from '../lib/format'
 
 const KEY = 'ze.db.v2'
@@ -16,16 +17,32 @@ interface Db {
   cooks: Cook[]
   menu: MenuItem[]
   orders: Order[]
+  riders: Rider[]
 }
+
+/** The one demo rider this device acts as on the rider screens. Fictional. */
+const seedRiders: Rider[] = [
+  { id: 'r1', campusId: 'cut', displayName: 'Tapiwa (demo rider)', vehicle: 'BICYCLE', isStudent: true, isVerified: true, status: 'APPROVED', isOnline: false },
+]
+const DEMO_RIDER_PHONE = '+263780000009'
 
 function load(): Db {
   try {
     const raw = localStorage.getItem(KEY)
-    if (raw) return JSON.parse(raw) as Db
+    if (raw) {
+      const d = JSON.parse(raw) as Partial<Db>
+      return {
+        cooks: d.cooks ?? structuredClone(seedCooks),
+        menu: d.menu ?? structuredClone(seedMenu),
+        riders: d.riders ?? structuredClone(seedRiders),
+        // orders saved before riders existed
+        orders: (d.orders ?? []).map((o) => ({ ...o, courier: o.courier ?? null, riderId: o.riderId ?? null, riderName: o.riderName ?? null, riderPhone: o.riderPhone ?? null, riderPayeeNumber: o.riderPayeeNumber ?? null })),
+      }
+    }
   } catch {
     /* corrupted storage: fall through to seed */
   }
-  return { cooks: structuredClone(seedCooks), menu: structuredClone(seedMenu), orders: [] }
+  return { cooks: structuredClone(seedCooks), menu: structuredClone(seedMenu), orders: [], riders: structuredClone(seedRiders) }
 }
 
 let db: Db = load()
@@ -44,6 +61,21 @@ window.addEventListener('storage', (e) => {
   ver++
   listeners.forEach((l) => l())
 })
+
+const locKey = (orderId: string) => `ze.loc.${orderId}`
+
+/** DEMO ONLY: a pretend courier walking (~1.4 m/s) from the kitchen to the drop-off since dispatch. */
+function simulatedCourier(o: Order): LivePoint | null {
+  const from = demoKitchenPosition(o.cookId, o.campusId)
+  const spot = seedSpots.find((s) => s.id === o.dropSpotId)
+  const to = pinFromDetails(o.dropDetails) ?? (spot ? spotPosition(spot) : null)
+  if (!from || !to) return null
+  const since = o.history.findLast((h) => h.to === 'OUT_FOR_DELIVERY')?.at ?? o.createdAt
+  const t = Math.min(0.97, (Date.now() - Date.parse(since)) / 1000 / 240) // ~4 min walk
+  const wobble = Math.sin(t * 9) * 0.00012
+  const pos = lerp(from, to, t)
+  return { lat: pos.lat + wobble, lng: pos.lng - wobble, accuracy: 12, heading: bearing(from, to), speed: 1.4, at: new Date().toISOString() }
+}
 
 const ACTIVE: OrderStatus[] = ['PENDING', 'ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY']
 const demoOnly = async () => {
@@ -150,6 +182,11 @@ export const localRepo: Repo = {
       createdAt: now,
       rating: null,
       review: null,
+      courier: null,
+      riderId: null,
+      riderName: null,
+      riderPhone: null,
+      riderPayeeNumber: null,
     }
     db.orders.push(order)
     commit()
@@ -160,6 +197,9 @@ export const localRepo: Repo = {
     const o = localRepo.order(orderId)
     if (!o) throw new RepoError('Order not found.')
     if (!canTransition(o.status, to, actor)) throw new RepoError(`Can't move this order from ${o.status} to ${to}.`)
+    if (actor === 'RIDER' && (o.courier !== 'RIDER' || !o.riderId)) throw new RepoError(`Can't move this order from ${o.status} to ${to}.`)
+    if (actor === 'COOK' && o.courier === 'RIDER' && ['OUT_FOR_DELIVERY', 'DELIVERED', 'DELIVERY_FAILED'].includes(to))
+      throw new RepoError('A rider is delivering this order. Switch to "I\'ll deliver" first if no rider has taken it.')
     if ((to === 'REJECTED' || to === 'DELIVERY_FAILED' || (actor === 'ADMIN' && to === 'CANCELLED')) && !reason?.trim())
       throw new RepoError('A reason is required.')
 
@@ -176,6 +216,8 @@ export const localRepo: Repo = {
       if (!o.payeeNumber) throw new RepoError('Add your wallet number before accepting wallet orders.')
     }
     if (to === 'DELIVERED' && o.paymentMethod === 'CASH') o.paymentStatus = 'CONFIRMED'
+    if (to === 'ACCEPTED' && o.fulfilment === 'DELIVERY') o.courier ??= 'COOK'
+    if (['DELIVERED', 'DELIVERY_FAILED', 'REJECTED', 'CANCELLED'].includes(to)) localStorage.removeItem(locKey(o.id))
 
     o.history.push({ from: o.status, to, at: new Date().toISOString(), by: actor, reason })
     o.status = to
@@ -242,6 +284,107 @@ export const localRepo: Repo = {
   },
   pendingCooks: async () => [],
   reviewCook: demoOnly,
+
+  async setCourier(orderId, useRider) {
+    const o = localRepo.order(orderId)
+    if (!o) throw new RepoError('Order not found.')
+    if (o.fulfilment !== 'DELIVERY') throw new RepoError("Pickup orders don't need a rider.")
+    if (!['ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP'].includes(o.status))
+      throw new RepoError('You can only change who delivers before the food leaves your kitchen.')
+    if (useRider) {
+      if (o.paymentMethod !== 'CASH' && ['AWAITING_CONFIRMATION', 'CONFIRMED'].includes(o.paymentStatus))
+        throw new RepoError('The buyer already paid you including the drop-off fee. Deliver it yourself.')
+      o.courier = 'RIDER'
+    } else {
+      if (o.riderId) throw new RepoError('A rider has already taken this job. Ask them to release it first.')
+      o.courier = 'COOK'
+    }
+    commit()
+  },
+  myRider: () => db.riders[0],
+  ordersForRider: (riderId) => db.orders.filter((o) => o.riderId === riderId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+  applyAsRider: async (a) => {
+    const apps = JSON.parse(localStorage.getItem('ze.riderApplications') ?? '[]')
+    apps.push({ ...a, submittedAt: new Date().toISOString(), status: 'PENDING_APPROVAL' })
+    localStorage.setItem('ze.riderApplications', JSON.stringify(apps))
+  },
+  async riderSetOnline(online) {
+    db.riders[0].isOnline = online
+    commit()
+  },
+  async riderOpenJobs(): Promise<RiderJob[]> {
+    const r = db.riders[0]
+    if (!r.isOnline) return []
+    return db.orders
+      .filter((o) => o.campusId === r.campusId && o.courier === 'RIDER' && !o.riderId && ['ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP'].includes(o.status))
+      .map((o) => ({
+        orderId: o.id,
+        code: o.code,
+        cookName: o.cookName,
+        pickupSpot: localRepo.cook(o.cookId)?.pickupSpot ?? '',
+        dropSpotName: o.dropSpotName ?? '',
+        deliveryFee: o.deliveryFee,
+        itemCount: o.lines.reduce((s, l) => s + l.qty, 0),
+        foodSubtotal: o.foodSubtotal,
+        total: o.total,
+        paymentMethod: o.paymentMethod,
+        status: o.status,
+        requestedAt: o.createdAt,
+      }))
+  },
+  async riderAcceptJob(orderId) {
+    const r = db.riders[0]
+    if (!r.isOnline) throw new RepoError('Go online to take jobs.')
+    const o = localRepo.order(orderId)
+    if (!o || o.courier !== 'RIDER' || o.riderId || !['ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP'].includes(o.status))
+      throw new RepoError('Another rider already took this job.')
+    if (db.orders.filter((x) => x.riderId === r.id && ['ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY'].includes(x.status)).length >= 2)
+      throw new RepoError('Finish your current deliveries first (max 2 at a time).')
+    Object.assign(o, { riderId: r.id, riderName: r.displayName, riderPhone: DEMO_RIDER_PHONE, riderPayeeNumber: DEMO_RIDER_PHONE })
+    commit()
+  },
+  async riderReleaseJob(orderId) {
+    const o = localRepo.order(orderId)
+    if (!o || o.riderId !== db.riders[0].id) throw new RepoError('Job not found.')
+    if (!['ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP'].includes(o.status))
+      throw new RepoError("You already collected the food. Deliver it, or mark it as couldn't deliver.")
+    Object.assign(o, { riderId: null, riderName: null, riderPhone: null, riderPayeeNumber: null })
+    commit()
+  },
+  pendingRiders: async () => [],
+  reviewRider: demoOnly,
+
+  async shareLocation(orderId, party, p) {
+    const all = JSON.parse(localStorage.getItem(locKey(orderId)) ?? '{}')
+    all[party] = p
+    localStorage.setItem(locKey(orderId), JSON.stringify(all))
+  },
+  lastLocations: async (orderId) => JSON.parse(localStorage.getItem(locKey(orderId)) ?? '{}'),
+  track(orderId, party, onPoint) {
+    // Other tabs on this device (cook/rider tab ↔ buyer tab) talk over a BroadcastChannel.
+    const ch = 'BroadcastChannel' in window ? new BroadcastChannel(`ze-track-${orderId}`) : null
+    let lastReal = 0
+    if (ch)
+      ch.onmessage = (e: MessageEvent<{ from: LocationParty; p: LivePoint }>) => {
+        if (e.data.from === party) return
+        if (e.data.from === 'COURIER') lastReal = Date.now()
+        onPoint(e.data.from, e.data.p)
+      }
+    // Nobody delivering on this device? Simulate the courier walking from the kitchen to the drop-off.
+    const sim = party === 'COURIER' ? undefined : setInterval(() => {
+      const o = localRepo.order(orderId)
+      if (!o || o.status !== 'OUT_FOR_DELIVERY' || Date.now() - lastReal < 8000) return
+      const p = simulatedCourier(o)
+      if (p) onPoint('COURIER', p)
+    }, 2000)
+    return {
+      send: (p) => ch?.postMessage({ from: party, p }),
+      close: () => {
+        clearInterval(sim)
+        ch?.close()
+      },
+    }
+  },
 
   resetDemo() {
     localStorage.removeItem(KEY)

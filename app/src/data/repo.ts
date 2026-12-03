@@ -7,7 +7,7 @@ import { localRepo } from './localRepo'
 import type { Repo } from './repoTypes'
 
 export { RepoError } from './repoTypes'
-export type { CookApplication, PendingCook } from './repoTypes'
+export type { CookApplication, PendingCook, PendingRider, RiderApplication, TrackingLink } from './repoTypes'
 
 const live = Boolean(import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY)
 

@@ -6,8 +6,8 @@
  * - Every write goes through a Postgres RPC or an RLS-guarded column update. No business rule lives only here.
  */
 import { createClient, type PostgrestError } from '@supabase/supabase-js'
-import type { Campus, CheckoutInput, Cook, DropSpot, MenuItem, Order, OrderStatus, StatusEvent } from './types'
-import { RepoError, type AuthInfo, type PendingCook, type Repo } from './repoTypes'
+import type { Campus, CheckoutInput, Cook, DropSpot, LivePoint, LocationParty, MenuItem, Order, OrderStatus, Rider, RiderJob, StatusEvent } from './types'
+import { RepoError, type AuthInfo, type PendingCook, type PendingRider, type Repo } from './repoTypes'
 import { isWithinHours } from '../lib/format'
 
 const url = import.meta.env.VITE_SUPABASE_URL as string
@@ -88,8 +88,33 @@ function toOrder(r: any): Order {
     createdAt: r.created_at,
     rating: r.rating,
     review: r.review,
+    courier: r.courier ?? null,
+    riderId: r.rider_id ?? null,
+    riderName: r.rider_name ?? null,
+    riderPhone: r.rider_phone ?? null,
+    riderPayeeNumber: r.rider_payee_number ?? null,
   }
 }
+
+const toRider = (r: any): Rider => ({
+  id: r.id,
+  campusId: r.campus_id,
+  displayName: r.display_name,
+  vehicle: r.vehicle,
+  isStudent: r.is_student,
+  isVerified: r.is_verified,
+  status: r.status,
+  isOnline: r.is_online,
+})
+
+const toPoint = (r: any): LivePoint => ({
+  lat: r.lat,
+  lng: r.lng,
+  accuracy: r.accuracy_m,
+  heading: r.heading,
+  speed: r.speed_mps,
+  at: r.updated_at,
+})
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 function fail(e: PostgrestError | Error | null): never {
@@ -104,6 +129,7 @@ let cooks: Cook[] = []
 let menu: MenuItem[] = []
 let orders: Order[] = []
 let ownedCookId: string | undefined
+let myRiderRow: Rider | undefined
 let myBuyerOrderIds = new Set<string>()
 let authInfo: AuthInfo = { userId: null, email: null, isAnonymous: true, isAdmin: false, error: null }
 let ver = 0
@@ -123,7 +149,7 @@ async function ensureSession() {
 async function loadAll() {
   const { data: u } = await supabase.auth.getUser()
   const user = u.user
-  const [c, s, k, o, m, ord, adm] = await Promise.all([
+  const [c, s, k, o, m, ord, adm, rid] = await Promise.all([
     supabase.from('campuses').select('*').order('is_live', { ascending: false }).order('short_name'),
     supabase.from('drop_spots').select('*').order('sort'),
     supabase.from('cooks').select('*'),
@@ -131,14 +157,16 @@ async function loadAll() {
     supabase.from('menu_items').select('*').order('sort'),
     user ? supabase.from('orders').select('*, order_items(*), order_events(*)').order('created_at', { ascending: false }).limit(200) : Promise.resolve({ data: [], error: null }),
     user ? supabase.from('admins').select('user_id').eq('user_id', user.id) : Promise.resolve({ data: [], error: null }),
+    user && !user.is_anonymous ? supabase.from('riders').select('*').eq('owner_id', user.id) : Promise.resolve({ data: [], error: null }),
   ])
-  for (const r of [c, s, k, o, m, ord, adm]) if (r.error) console.error('[zimbo] load failed', r.error)
+  for (const r of [c, s, k, o, m, ord, adm, rid]) if (r.error) console.error('[zimbo] load failed', r.error)
 
   campuses = (c.data ?? []).map((r) => ({ id: r.id, shortName: r.short_name, name: r.name, town: r.town, isLive: r.is_live }))
-  spots = (s.data ?? []).map((r) => ({ id: r.id, campusId: r.campus_id, name: r.name, kind: r.kind }))
+  spots = (s.data ?? []).map((r) => ({ id: r.id, campusId: r.campus_id, name: r.name, kind: r.kind, lat: r.lat ?? null, lng: r.lng ?? null }))
   cooks = (k.data ?? []).map((r) => toCook(r, o.data ?? []))
   menu = (m.data ?? []).map(toItem)
   orders = (ord.data ?? []).map(toOrder)
+  myRiderRow = (rid.data ?? []).map(toRider)[0]
   ownedCookId = user && !user.is_anonymous ? (k.data ?? []).find((r) => r.owner_id === user.id)?.id : undefined
   myBuyerOrderIds = new Set((ord.data ?? []).filter((r) => r.buyer_id === user?.id).map((r) => r.id as string))
   authInfo = {
@@ -165,6 +193,7 @@ const ready = (async () => {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, scheduleReload)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items' }, scheduleReload)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'cooks' }, scheduleReload)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'riders' }, scheduleReload)
     .subscribe()
   supabase.auth.onAuthStateChange((event) => {
     if (event === 'SIGNED_IN' || event === 'SIGNED_OUT' || event === 'USER_UPDATED') scheduleReload()
@@ -296,5 +325,116 @@ export const supabaseRepo: Repo = {
   },
   async reviewCook(cookId, status, note, verified) {
     await rpc('admin_review_cook', { p_cook_id: cookId, p_status: status, p_note: note || null, p_verified: verified })
+  },
+
+  async setCourier(orderId, useRider) {
+    await rpc('set_courier', { p_order_id: orderId, p_use_rider: useRider })
+  },
+  myRider: () => myRiderRow,
+  ordersForRider: (riderId) => orders.filter((o) => o.riderId === riderId),
+  async applyAsRider(a) {
+    await rpc('apply_as_rider', {
+      p_campus_id: a.campusId,
+      p_display_name: a.displayName,
+      p_legal_name: a.fullName,
+      p_phone: a.phone,
+      p_vehicle: a.vehicle,
+      p_is_student: a.isStudent,
+      p_student_number: a.studentNumber,
+      p_ecocash: a.ecocash,
+      p_terms: a.terms,
+    })
+  },
+  async riderSetOnline(online) {
+    await rpc('rider_set_online', { p_online: online })
+  },
+  async riderOpenJobs(): Promise<RiderJob[]> {
+    const { data, error } = await supabase.rpc('rider_open_jobs')
+    if (error) fail(error)
+    return ((data ?? []) as any[]).map((r) => ({ // eslint-disable-line @typescript-eslint/no-explicit-any
+      orderId: r.order_id,
+      code: r.code,
+      cookName: r.cook_name,
+      pickupSpot: r.pickup_spot,
+      dropSpotName: r.drop_spot_name,
+      deliveryFee: Number(r.delivery_fee),
+      itemCount: r.item_count,
+      foodSubtotal: Number(r.food_subtotal),
+      total: Number(r.total),
+      paymentMethod: r.payment_method,
+      status: r.status,
+      requestedAt: r.requested_at,
+    }))
+  },
+  async riderAcceptJob(orderId) {
+    await rpc('rider_accept_job', { p_order_id: orderId })
+  },
+  async riderReleaseJob(orderId, reason) {
+    await rpc('rider_release_job', { p_order_id: orderId, p_reason: reason || null })
+  },
+  async pendingRiders(): Promise<PendingRider[]> {
+    const { data, error } = await supabase
+      .from('riders')
+      .select('*, rider_private(legal_name, phone, student_number)')
+      .eq('status', 'PENDING_APPROVAL')
+      .order('created_at')
+    if (error) fail(error)
+    return (data ?? []).map((r) => {
+      const p = Array.isArray(r.rider_private) ? r.rider_private[0] : r.rider_private
+      return { rider: toRider(r), legalName: p?.legal_name ?? '', phone: p?.phone ?? '', studentNumber: p?.student_number ?? null, createdAt: r.created_at }
+    })
+  },
+  async reviewRider(riderId, status, note, verified) {
+    await rpc('admin_review_rider', { p_rider_id: riderId, p_status: status, p_note: note || null, p_verified: verified })
+  },
+
+  // No loadAll() here: this runs every 30 s while delivering.
+  async shareLocation(orderId, party, p) {
+    const { error } = await supabase.rpc('share_location', {
+      p_order_id: orderId,
+      p_party: party,
+      p_lat: p.lat,
+      p_lng: p.lng,
+      p_accuracy: p.accuracy == null ? null : Math.round(p.accuracy),
+      p_heading: p.heading,
+      p_speed: p.speed,
+    })
+    if (error) fail(error)
+  },
+  async lastLocations(orderId) {
+    const { data, error } = await supabase.from('order_locations').select('*').eq('order_id', orderId)
+    if (error) fail(error)
+    const out: Partial<Record<LocationParty, LivePoint>> = {}
+    for (const r of data ?? []) out[r.party as LocationParty] = toPoint(r)
+    return out
+  },
+  track(orderId, party, onPoint) {
+    // Private Broadcast channels; who may join/send is enforced by policies on realtime.messages.
+    const topics: [LocationParty, string][] = [
+      ['COURIER', `order:${orderId}:courier`],
+      ['BUYER', `order:${orderId}:buyer`],
+    ]
+    let closed = false
+    const channels: ReturnType<typeof supabase.channel>[] = []
+    void (async () => {
+      await supabase.realtime.setAuth()
+      if (closed) return
+      for (const [from, topic] of topics) {
+        const ch = supabase.channel(topic, { config: { private: true, broadcast: { self: false } } })
+        ch.on('broadcast', { event: 'loc' }, (msg) => onPoint(from, msg.payload as LivePoint)).subscribe()
+        channels.push(ch)
+      }
+    })()
+    const mine = party === 'COURIER' ? 0 : party === 'BUYER' ? 1 : -1
+    return {
+      send: (p) => {
+        const ch = mine >= 0 ? channels[mine] : undefined
+        void ch?.send({ type: 'broadcast', event: 'loc', payload: p })
+      },
+      close: () => {
+        closed = true
+        channels.forEach((c) => void supabase.removeChannel(c))
+      },
+    }
   },
 }

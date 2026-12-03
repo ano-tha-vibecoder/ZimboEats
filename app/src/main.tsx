@@ -17,11 +17,15 @@ import CookMenu from './pages/cook/CookMenu'
 import CookEarnings from './pages/cook/CookEarnings'
 import CookApply from './pages/cook/CookApply'
 import AdminHome from './pages/admin/AdminHome'
+import RiderLayout from './pages/rider/RiderLayout'
+import RiderHome from './pages/rider/RiderHome'
+import RiderEarnings from './pages/rider/RiderEarnings'
+import RiderApply from './pages/rider/RiderApply'
 import { repo } from './data/repo'
 
 const router = createBrowserRouter([
   { path: '/welcome', element: <Welcome /> },
-  { path: '/cook/apply', element: <div className="mx-auto min-h-dvh max-w-md bg-stone-50"><CookApply /></div> },
+  { path: '/cook/apply', element: <div className="mx-auto min-h-dvh max-w-2xl bg-canvas sm:py-6"><CookApply /></div> },
   {
     element: <BuyerLayout />,
     children: [
@@ -41,6 +45,14 @@ const router = createBrowserRouter([
       { path: '/cook', element: <CookOrders /> },
       { path: '/cook/menu', element: <CookMenu /> },
       { path: '/cook/earnings', element: <CookEarnings /> },
+    ],
+  },
+  { path: '/rider/apply', element: <div className="mx-auto min-h-dvh max-w-2xl bg-canvas sm:py-6"><RiderApply /></div> },
+  {
+    element: <RiderLayout />,
+    children: [
+      { path: '/rider', element: <RiderHome /> },
+      { path: '/rider/earnings', element: <RiderEarnings /> },
     ],
   },
   { path: '/admin', element: <AdminHome /> },

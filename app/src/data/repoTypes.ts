@@ -1,4 +1,5 @@
-import type { Campus, CheckoutInput, Cook, DropSpot, MenuItem, Order, OrderStatus } from './types'
+import type { Campus, CheckoutInput, Cook, DropSpot, LivePoint, LocationParty, MenuItem, Order, OrderStatus, Rider, RiderJob } from './types'
+import type { Actor } from '../lib/orderFlow'
 
 export class RepoError extends Error {}
 
@@ -23,6 +24,33 @@ export interface PendingCook {
   studentNumber: string | null
   whatYouCook: string | null
   createdAt: string
+}
+
+export interface RiderApplication {
+  campusId: string
+  displayName: string
+  fullName: string
+  phone: string
+  vehicle: Rider['vehicle']
+  isStudent: boolean
+  studentNumber: string
+  ecocash: string
+  terms: boolean
+}
+
+export interface PendingRider {
+  rider: Rider
+  legalName: string
+  phone: string
+  studentNumber: string | null
+  createdAt: string
+}
+
+/** A live tracking connection for one order. Close it when the screen unmounts. */
+export interface TrackingLink {
+  /** Send a point to everyone watching (fast, not stored). */
+  send(p: LivePoint): void
+  close(): void
 }
 
 export interface AuthInfo {
@@ -62,7 +90,7 @@ export interface Repo {
   rating(c: Cook): number | null
 
   placeOrder(input: CheckoutInput): Promise<Order>
-  transition(orderId: string, to: OrderStatus, actor: 'BUYER' | 'COOK' | 'ADMIN', reason?: string): Promise<void>
+  transition(orderId: string, to: OrderStatus, actor: Actor, reason?: string): Promise<void>
   submitPaymentReference(orderId: string, ref: string): Promise<void>
   cookConfirmPayment(orderId: string, received: boolean): Promise<void>
   rateOrder(orderId: string, rating: number, review: string): Promise<void>
@@ -77,6 +105,29 @@ export interface Repo {
   applyAsCook(a: CookApplication): Promise<void>
   pendingCooks(): Promise<PendingCook[]>
   reviewCook(cookId: string, status: 'APPROVED' | 'REJECTED' | 'SUSPENDED', note: string, verified: boolean): Promise<void>
+
+  // delivery: cook chooses who carries it; riders take jobs
+  /** Cook: true = post the job to riders, false = deliver it myself. */
+  setCourier(orderId: string, useRider: boolean): Promise<void>
+  /** The rider profile of the signed-in user (live) or the demo rider. */
+  myRider(): Rider | undefined
+  /** Jobs the current rider holds or held (newest first). */
+  ordersForRider(riderId: string): Order[]
+  applyAsRider(a: RiderApplication): Promise<void>
+  riderSetOnline(online: boolean): Promise<void>
+  riderOpenJobs(): Promise<RiderJob[]>
+  riderAcceptJob(orderId: string): Promise<void>
+  riderReleaseJob(orderId: string, reason: string): Promise<void>
+  pendingRiders(): Promise<PendingRider[]>
+  reviewRider(riderId: string, status: 'APPROVED' | 'REJECTED' | 'SUSPENDED', note: string, verified: boolean): Promise<void>
+
+  // live tracking
+  /** Store the latest point (throttled server-side) so late joiners see it. */
+  shareLocation(orderId: string, party: LocationParty, p: LivePoint): Promise<void>
+  /** Latest stored points for an order. */
+  lastLocations(orderId: string): Promise<Partial<Record<LocationParty, LivePoint>>>
+  /** Join the order's live channel as `party` (sender) and hear the other parties. */
+  track(orderId: string, party: LocationParty | null, onPoint: (from: LocationParty, p: LivePoint) => void): TrackingLink
 
   resetDemo?(): void
 }

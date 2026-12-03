@@ -4,6 +4,7 @@ import { repo, RepoError, useDbVersion } from '../../data/repo'
 import { EmailSignIn } from '../../components/EmailSignIn'
 import { normaliseZwPhone } from '../../lib/format'
 import { Button, Field, PageHeader, inputCls } from '../../components/ui'
+import { Icon } from '../../components/Icon'
 
 /**
  * Cook application (PRD M-01, adapted for student/home cooks).
@@ -42,7 +43,9 @@ export default function CookApply() {
       <div>
         <PageHeader title="Application sent" back />
         <div className="p-6 text-center">
-          <div className="text-6xl">🎉</div>
+          <div className="mx-auto grid size-20 animate-pop place-items-center rounded-full bg-brand-600 text-white shadow-brand">
+            <Icon name="TickSquare" set="bold" size={40} />
+          </div>
           <p className="mt-3 text-lg font-bold">Thanks, {f.fullName.split(' ')[0]}!</p>
           <p className="mt-2 text-sm text-stone-700">
             Next we check your ID{f.isStudent ? ' and student card' : ''}, then do a quick taste test and kitchen check. Once you're approved, you can set your menu and start

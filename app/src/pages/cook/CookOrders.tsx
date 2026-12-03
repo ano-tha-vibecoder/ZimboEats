@@ -4,8 +4,14 @@ import type { Order } from '../../data/types'
 import { useSession } from '../../store/session'
 import { useActiveCook } from './useActiveCook'
 import { money, prettyPhone, timeAgo, waLink } from '../../lib/format'
-import { cookNextSteps, isActive, paymentLabel, REJECT_REASONS } from '../../lib/orderFlow'
+import { cookNextSteps, isActive, paymentLabel, paySplit, REJECT_REASONS } from '../../lib/orderFlow'
+import { CourierLivePanel } from '../../components/LiveTracking'
+import { armSharing } from '../../lib/liveLocation'
 import { Badge, Button, EmptyState, Sheet } from '../../components/ui'
+import { FoodImage } from '../../components/FoodArt'
+import { Icon } from '../../components/Icon'
+import { cookPhoto } from '../../lib/photos'
+import { splitPin } from '../../lib/location'
 
 /** Loud-ish alert for new orders (PRD M-07). Uses WebAudio so no sound file is needed. */
 function beep() {
@@ -71,29 +77,35 @@ export default function CookOrders() {
 
   return (
     <div className="flex-1">
-      <header className="bg-stone-900 px-4 pt-4 pb-4 text-white">
+      <header className="relative overflow-hidden bg-ink px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-5 text-white sm:px-6 lg:rounded-b-[2rem] lg:px-8 lg:pt-8">
         <div className="flex items-center justify-between">
           <p className="text-xs text-stone-300">Cook dashboard{repo.mode === 'demo' ? ' · demo' : ''}</p>
           <CookSwitcher />
         </div>
-        <p className="mt-1 text-lg font-bold">
-          {cook.emoji} {cook.displayName}
-        </p>
+        <div className="mt-3 flex items-center gap-3">
+          <FoodImage photo={cookPhoto(cook)} alt="" tag={false} className="size-12 shrink-0" rounded="rounded-2xl" />
+          <p className="text-xl font-extrabold tracking-tight">{cook.displayName}</p>
+        </div>
         <button
           onClick={() => repo.setAcceptingOrders(cook.id, !cook.acceptingOrders)}
-          className={`mt-3 flex w-full items-center justify-between rounded-xl px-4 py-3 font-semibold ${cook.acceptingOrders ? 'bg-brand-600' : 'bg-stone-700'}`}
+          className={`mt-4 flex w-full items-center justify-between rounded-2xl px-4 py-3.5 font-bold transition ${cook.acceptingOrders ? 'bg-brand-600 shadow-brand' : 'bg-white/10'}`}
           role="switch"
           aria-checked={cook.acceptingOrders}
         >
-          <span>{cook.acceptingOrders ? "🟢 I'm cooking. Taking orders" : '⚪ Paused. Not taking orders'}</span>
-          <span className="text-xs font-normal opacity-80">tap to {cook.acceptingOrders ? 'pause' : 'open'}</span>
+          <span className="flex items-center gap-3">
+            <span className={`relative flex h-7 w-12 items-center rounded-full p-1 transition ${cook.acceptingOrders ? 'bg-white/30' : 'bg-white/15'}`}>
+              <span className={`size-5 rounded-full bg-white shadow transition ${cook.acceptingOrders ? 'translate-x-5' : ''}`} />
+            </span>
+            {cook.acceptingOrders ? "I'm cooking. Taking orders" : 'Paused. Not taking orders'}
+          </span>
+          <span className="text-xs font-medium opacity-70">tap to {cook.acceptingOrders ? 'pause' : 'open'}</span>
         </button>
         <p className="mt-1 text-xs text-stone-400">
           Hours {cook.servesFrom}–{cook.servesUntil}. Buyers see you as open only inside your hours.
         </p>
       </header>
 
-      <div className="sticky top-0 z-10 grid grid-cols-3 bg-white text-sm font-semibold shadow-sm">
+      <div className="sticky top-0 z-10 grid grid-cols-3 border-b border-black/5 bg-white/90 text-sm font-bold backdrop-blur-xl lg:mx-8 lg:mt-4 lg:rounded-2xl lg:border-0 lg:shadow-soft">
         {(
           [
             ['new', `New (${pending.length})`],
@@ -101,20 +113,20 @@ export default function CookOrders() {
             ['done', 'Done'],
           ] as const
         ).map(([k, label]) => (
-          <button key={k} onClick={() => setTab(k)} className={`py-3 ${tab === k ? 'border-b-2 border-brand-600 text-brand-700' : 'text-stone-500'}`}>
+          <button key={k} onClick={() => setTab(k)} className={`py-3.5 transition ${tab === k ? 'border-b-2 border-brand-600 text-brand-700' : 'text-stone-500'}`}>
             {label}
           </button>
         ))}
       </div>
 
       {list.length ? (
-        <ul className="space-y-3 p-3">
+        <ul className="grid gap-3 p-3 sm:p-6 lg:grid-cols-2 lg:p-8">
           {list.map((o) => (
             <CookOrderCard key={o.id} order={o} />
           ))}
         </ul>
       ) : (
-        <EmptyState emoji={tab === 'new' ? '🔔' : '🍽️'} title={tab === 'new' ? 'No new orders' : 'Nothing here'}>
+        <EmptyState icon={tab === 'new' ? 'Notification' : 'Paper'} title={tab === 'new' ? 'No new orders' : 'Nothing here'}>
           {tab === 'new' && 'Keep this screen open. You will hear a beep when an order comes in.'}
         </EmptyState>
       )}
@@ -138,7 +150,7 @@ function CookOrderCard({ order: o }: { order: Order }) {
   }
 
   return (
-    <li className={`rounded-2xl bg-white p-4 ring-1 ${o.status === 'PENDING' ? 'ring-2 ring-ember-500' : 'ring-stone-200'}`}>
+    <li className={`animate-fade-up rounded-3xl bg-white p-5 shadow-soft ring-1 ${o.status === 'PENDING' ? 'ring-2 ring-ember-500' : 'ring-black/5'}`}>
       <div className="flex items-start justify-between">
         <div>
           <p className="text-lg font-extrabold">{o.code}</p>
@@ -162,12 +174,28 @@ function CookOrderCard({ order: o }: { order: Order }) {
           </li>
         ))}
       </ul>
-      {o.notes && <p className="mt-1 rounded-lg bg-amber-50 px-2 py-1 text-sm">📝 {o.notes}</p>}
+      {o.notes && (
+        <p className="mt-2 flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2 text-sm">
+          <Icon name="Edit" size={16} className="mt-0.5 text-amber-700" />
+          {o.notes}
+        </p>
+      )}
 
-      <p className="mt-2 text-sm">
-        {o.fulfilment === 'PICKUP' ? '🚶🏾 Buyer collects' : `🛵 Drop at ${o.dropSpotName}`}
-        {o.dropDetails && <span className="text-stone-600">: {o.dropDetails}</span>}
+      <p className="mt-2 flex items-center gap-2 text-sm">
+        <Icon name={o.fulfilment === 'PICKUP' ? 'Bag2' : 'Discovery'} size={16} className="text-brand-600" />
+        {o.fulfilment === 'PICKUP' ? 'Buyer collects' : `Drop at ${o.dropSpotName}`}
+        {splitPin(o.dropDetails).text && <span className="text-stone-600">: {splitPin(o.dropDetails).text}</span>}
       </p>
+      {splitPin(o.dropDetails).link && isActive(o) && (
+        <a
+          href={splitPin(o.dropDetails).link!}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-2 flex items-center justify-center gap-2 rounded-2xl bg-sky-600 py-2.5 text-sm font-bold text-white transition hover:bg-sky-700"
+        >
+          <Icon name="Location" set="bold" size={18} /> Open buyer's pin in Maps
+        </a>
+      )}
       {isActive(o) && (
         <a className="text-sm font-semibold text-brand-700" href={waLink(o.buyerPhone, `Hi ${o.buyerName}, it's your cook for Zimbo Eats order ${o.code}.`)} target="_blank" rel="noreferrer">
           WhatsApp {prettyPhone(o.buyerPhone)}
@@ -177,18 +205,26 @@ function CookOrderCard({ order: o }: { order: Order }) {
       {o.paymentStatus === 'AWAITING_CONFIRMATION' && (
         <div className="mt-3 rounded-xl bg-amber-50 p-3 text-sm">
           <p>
-            Buyer says they sent <b>{money(o.total)}</b>, ref <b>{o.paymentReference}</b>. Check your {o.paymentMethod === 'ECOCASH_DIRECT' ? 'EcoCash' : 'InnBucks'} messages.
+            Buyer says they sent <b>{money(paySplit(o).cook)}</b>, ref <b>{o.paymentReference}</b>. Check your {o.paymentMethod === 'ECOCASH_DIRECT' ? 'EcoCash' : 'InnBucks'} messages.
           </p>
           <div className="mt-2 grid grid-cols-2 gap-2">
             <Button tone="danger" onClick={() => run(() => repo.cookConfirmPayment(o.id, false))}>
               Not received
             </Button>
-            <Button onClick={() => run(() => repo.cookConfirmPayment(o.id, true))}>✓ Money received</Button>
+            <Button onClick={() => run(() => repo.cookConfirmPayment(o.id, true))}>Money received</Button>
           </div>
         </div>
       )}
       {walletUnpaid && o.status !== 'PENDING' && o.paymentStatus === 'AWAITING_TRANSFER' && isActive(o) && (
         <p className="mt-2 text-xs text-amber-800">Waiting for the buyer to send payment.</p>
+      )}
+
+      {o.fulfilment === 'DELIVERY' && ['ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP'].includes(o.status) && <WhoDelivers order={o} onError={setErr} />}
+      {o.courier === 'COOK' && <CourierLivePanel order={o} />}
+      {o.courier === 'RIDER' && o.status === 'OUT_FOR_DELIVERY' && (
+        <p className="mt-3 flex items-center gap-2 rounded-2xl bg-sky-50 p-3 text-sm font-semibold text-sky-900">
+          <Icon name="Discovery" set="bold" size={18} /> {o.riderName} collected the food and is on the way.
+        </p>
       )}
 
       {steps.length > 0 && (
@@ -201,7 +237,12 @@ function CookOrderCard({ order: o }: { order: Order }) {
                 key={s.to}
                 tone={s.tone}
                 onClick={() =>
-                  s.to === 'REJECTED' || s.to === 'DELIVERY_FAILED' ? setRejecting(s.to) : run(() => repo.transition(o.id, s.to, 'COOK'))
+                  s.to === 'REJECTED' || s.to === 'DELIVERY_FAILED'
+                    ? setRejecting(s.to)
+                    : run(() => {
+                        if (s.to === 'OUT_FOR_DELIVERY') armSharing(o.id)
+                        return repo.transition(o.id, s.to, 'COOK')
+                      })
                 }
               >
                 {s.to === 'DELIVERED' && o.paymentMethod === 'CASH' ? `${s.label} + cash collected` : s.label}
@@ -230,5 +271,70 @@ function CookOrderCard({ order: o }: { order: Order }) {
         </div>
       </Sheet>
     </li>
+  )
+}
+
+/** Cook chooses who carries a delivery: themselves, or the first rider on campus to accept. */
+function WhoDelivers({ order: o, onError }: { order: Order; onError: (m: string | null) => void }) {
+  const [busy, setBusy] = useState(false)
+  const rider = o.courier === 'RIDER'
+  const choose = async (useRider: boolean) => {
+    if (useRider === rider) return
+    setBusy(true)
+    try {
+      onError(null)
+      await repo.setCourier(o.id, useRider)
+    } catch (e) {
+      onError(e instanceof RepoError ? e.message : 'Failed. Try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="mt-3 rounded-2xl bg-stone-50 p-3 ring-1 ring-stone-100">
+      <p className="mb-2 text-xs font-bold tracking-wider text-muted uppercase">Who delivers?</p>
+      <div className="grid grid-cols-2 gap-1 rounded-xl bg-white p-1 ring-1 ring-stone-200" role="radiogroup" aria-label="Who delivers">
+        {([
+          [false, "I'll deliver", 'Work'],
+          [true, 'Get a rider', 'Discovery'],
+        ] as const).map(([val, label, icon]) => (
+          <button
+            key={label}
+            role="radio"
+            aria-checked={rider === val}
+            disabled={busy || (!!o.riderId && !val)}
+            onClick={() => choose(val)}
+            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-sm font-bold transition disabled:opacity-50 ${rider === val ? 'bg-ink text-white' : 'text-stone-600 hover:bg-stone-50'}`}
+          >
+            <Icon name={icon} set={rider === val ? 'bold' : 'light'} size={16} /> {label}
+          </button>
+        ))}
+      </div>
+      {rider && (
+        <div className="mt-2 text-sm">
+          {o.riderId ? (
+            <p className="flex items-center gap-2">
+              <Icon name="TickSquare" set="bold" size={16} className="text-brand-600" />
+              <span className="min-w-0 flex-1">
+                <b>{o.riderName}</b> is coming to collect.{' '}
+                {o.riderPhone && (
+                  <a href={`tel:${o.riderPhone}`} className="font-bold text-brand-700">
+                    {prettyPhone(o.riderPhone)}
+                  </a>
+                )}
+              </span>
+            </p>
+          ) : (
+            <p className="flex items-center gap-2 text-amber-800">
+              <span className="size-2 animate-ping rounded-full bg-amber-500" /> Waiting for a rider on campus to accept…
+            </p>
+          )}
+          <p className="mt-1 text-xs text-muted">
+            The rider keeps the {money(o.deliveryFee)} drop-off fee. You get {money(o.foodSubtotal)} for the food
+            {o.paymentMethod === 'CASH' ? ' (the rider collects the cash on handover)' : ''}.
+          </p>
+        </div>
+      )}
+    </div>
   )
 }

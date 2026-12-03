@@ -1,99 +1,161 @@
 import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { repo, RepoError, useDbVersion } from '../../data/repo'
-import type { Order } from '../../data/types'
+import type { Order, OrderStatus } from '../../data/types'
 import { money, prettyPhone, timeAgo, waLink } from '../../lib/format'
-import { buyerStatusText, isActive, paymentLabel, paymentStatusLabel, timelineSteps } from '../../lib/orderFlow'
-import { Button, EmptyState, Field, PageHeader, inputCls } from '../../components/ui'
+import { buyerStatusText, isActive, paymentLabel, paymentStatusLabel, paySplit, timelineSteps } from '../../lib/orderFlow'
+import { BuyerLiveCard } from '../../components/LiveTracking'
+import { linePhoto } from '../../lib/photos'
+import { splitPin } from '../../lib/location'
+import { FoodImage } from '../../components/FoodArt'
+import { Icon, type IconName } from '../../components/Icon'
+import { Button, EmptyState, Field, PageHeader, Row, inputCls } from '../../components/ui'
+
+const stepIcon: Partial<Record<OrderStatus, IconName>> = {
+  PENDING: 'Send',
+  ACCEPTED: 'TickSquare',
+  PREPARING: 'TimeCircle',
+  READY_FOR_PICKUP: 'Bag2',
+  OUT_FOR_DELIVERY: 'Discovery',
+  DELIVERED: 'Heart',
+}
 
 export default function OrderTracking() {
-  useDbVersion() // live: updates when the cook acts (other tab / realtime later)
+  useDbVersion() // live: updates when the cook acts
   const { id = '' } = useParams()
   const order = repo.order(id)
-  if (!order) return <EmptyState emoji="🧾" title="Order not found" />
+  if (!order) return <EmptyState icon="Paper" title="Order not found" />
 
   const { title, detail } = buyerStatusText(order)
   const steps = timelineSteps(order)
   const reached = new Set(order.history.map((h) => h.to))
   const failed = ['REJECTED', 'CANCELLED', 'DELIVERY_FAILED'].includes(order.status)
+  const currentIdx = steps.reduce((acc, st, i) => (reached.has(st.status) ? i : acc), 0)
 
   return (
-    <div className="pb-8">
-      <PageHeader title={`Order ${order.code}`} back />
+    <div>
+      <PageHeader title={`Order ${order.code}`} subtitle={`Placed ${timeAgo(order.createdAt)}`} back />
 
-      <section className={`px-4 py-5 text-white ${failed ? 'bg-stone-700' : 'bg-brand-600'}`}>
-        <p className="text-xs uppercase tracking-wide opacity-80">{order.cookName}</p>
-        <h2 className="text-2xl font-extrabold">{title}</h2>
-        <p className="mt-1 text-sm opacity-90">{detail}</p>
-        {!failed && (
-          <ol className="mt-4 flex items-center gap-1" aria-label="Order progress">
-            {steps.map((st) => {
-              const done = reached.has(st.status)
-              return (
-                <li key={st.status} className="flex flex-1 flex-col items-center gap-1">
-                  <div className={`h-1.5 w-full rounded-full ${done ? 'bg-white' : 'bg-white/30'}`} />
-                  <span className={`text-[10px] ${done ? 'font-semibold' : 'opacity-70'}`}>
-                    {st.label}
-                    <span className="sr-only">{done ? ' (done)' : ''}</span>
+      <div className="container-app mt-3 lg:mt-6 lg:grid lg:grid-cols-[1fr_380px] lg:items-start lg:gap-8">
+        <div className="space-y-4">
+          {/* Status hero */}
+          <section className={`relative overflow-hidden rounded-[2rem] p-6 text-white ${failed ? 'bg-gradient-to-br from-stone-600 to-stone-800' : 'bg-gradient-to-br from-brand-600 to-brand-900'}`}>
+            <div className="absolute -top-10 -right-10 size-40 rounded-full bg-white/10" />
+            <div className="relative flex items-start gap-4">
+              <span className={`grid size-14 shrink-0 place-items-center rounded-2xl bg-white/15 ${failed ? '' : isActive(order) ? 'animate-pulse-ring' : ''}`}>
+                <Icon name={failed ? 'Danger' : stepIcon[steps[currentIdx].status] ?? 'Send'} set="bold" size={28} />
+              </span>
+              <div>
+                <p className="text-xs font-semibold tracking-wider uppercase opacity-75">{order.cookName}</p>
+                <h2 className="text-2xl leading-tight font-extrabold">{title}</h2>
+                <p className="mt-1 text-sm opacity-85">{detail}</p>
+              </div>
+            </div>
+
+            {!failed && (
+              <ol className="relative mt-6 grid gap-1" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0,1fr))` }} aria-label="Order progress">
+                {steps.map((st, i) => {
+                  const done = reached.has(st.status)
+                  const current = i === currentIdx && isActive(order)
+                  return (
+                    <li key={st.status} className="flex flex-col items-center gap-2 text-center">
+                      <div className="flex w-full items-center">
+                        <div className={`h-1 flex-1 rounded-full ${i === 0 ? 'opacity-0' : done ? 'bg-white' : 'bg-white/25'}`} />
+                        <span
+                          className={`grid size-9 shrink-0 place-items-center rounded-full transition ${
+                            done ? 'bg-white text-brand-700' : 'bg-white/15 text-white/60'
+                          } ${current ? 'animate-pulse-ring' : ''}`}
+                        >
+                          <Icon name={stepIcon[st.status] ?? 'TickSquare'} set={done ? 'bold' : 'light'} size={16} />
+                        </span>
+                        <div className={`h-1 flex-1 rounded-full ${i === steps.length - 1 ? 'opacity-0' : reached.has(steps[i + 1]?.status) ? 'bg-white' : 'bg-white/25'}`} />
+                      </div>
+                      <span className={`text-[10px] leading-tight sm:text-xs ${done ? 'font-bold' : 'opacity-60'}`}>
+                        {st.label}
+                        <span className="sr-only">{done ? ' (done)' : ''}</span>
+                      </span>
+                    </li>
+                  )
+                })}
+              </ol>
+            )}
+          </section>
+
+          <BuyerLiveCard order={order} />
+
+          <PaymentPanel order={order} />
+
+          {/* Where */}
+          <section className="card p-5">
+            <div className="flex items-start gap-3">
+              <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-ember-50 text-ember-600">
+                <Icon name="Location" set="bold" size={22} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold tracking-wider text-muted uppercase">{order.fulfilment === 'PICKUP' ? 'Collect from' : 'Dropping at'}</p>
+                <p className="font-extrabold">{order.dropSpotName}</p>
+                {splitPin(order.dropDetails).text && <p className="text-sm text-muted">{splitPin(order.dropDetails).text}</p>}
+                {splitPin(order.dropDetails).link && (
+                  <a href={splitPin(order.dropDetails).link!} target="_blank" rel="noreferrer" className="mt-1 inline-flex items-center gap-1 text-sm font-bold text-brand-700">
+                    <Icon name="Location" set="bold" size={14} /> Your pinned location
+                  </a>
+                )}
+              </div>
+            </div>
+            {order.cookPhone && isActive(order) && order.fulfilment === 'DELIVERY' && order.courier !== 'RIDER' && (
+              <a
+                href={waLink(order.cookPhone, `Hi, it's me for Zimbo Eats order ${order.code}. I'm sharing my live location so you can find me.`)}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-3 inline-flex items-center gap-1.5 text-xs font-bold text-sky-700"
+              >
+                <Icon name="Discovery" set="bold" size={14} /> No signal in the app? Share live location on WhatsApp instead
+              </a>
+            )}
+            {order.cookPhone && isActive(order) && (
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <a
+                  className="flex items-center justify-center gap-2 rounded-2xl bg-[#25D366] py-3 text-sm font-bold text-white transition hover:brightness-95"
+                  href={waLink(order.cookPhone, `Hi, it's about my Zimbo Eats order ${order.code}.`)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Icon name="Chat" set="bold" size={18} /> WhatsApp
+                </a>
+                <a className="flex items-center justify-center gap-2 rounded-2xl bg-white py-3 text-sm font-bold ring-1 ring-stone-200 hover:bg-stone-50" href={`tel:${order.cookPhone}`}>
+                  <Icon name="Call" set="bold" size={18} /> Call cook
+                </a>
+              </div>
+            )}
+          </section>
+
+          {order.status === 'PENDING' && <CancelButton id={order.id} />}
+          {order.status === 'DELIVERED' && <RateBox order={order} />}
+        </div>
+
+        <aside className="mt-4 lg:sticky lg:top-24 lg:mt-0">
+          <section className="card p-5">
+            <p className="mb-3 font-extrabold">Your order</p>
+            <ul className="space-y-3">
+              {order.lines.map((l) => (
+                <li key={l.menuItemId} className="flex items-center gap-3 text-sm">
+                  <FoodImage photo={linePhoto(l.name)} alt="" tag={false} className="size-11 shrink-0" rounded="rounded-xl" />
+                  <span className="min-w-0 flex-1 truncate">
+                    <b>{l.qty}×</b> {l.name}
                   </span>
+                  <span className="font-bold tabular-nums">{money(l.unitPrice * l.qty)}</span>
                 </li>
-              )
-            })}
-          </ol>
-        )}
-      </section>
-
-      <PaymentPanel order={order} />
-
-      <section className="mt-3 bg-white p-4 text-sm">
-        <p className="text-xs font-semibold uppercase text-stone-500">{order.fulfilment === 'PICKUP' ? 'Collect from' : 'Dropping at'}</p>
-        <p className="font-semibold">{order.dropSpotName}</p>
-        {order.dropDetails && <p className="text-stone-600">{order.dropDetails}</p>}
-        {order.cookPhone && isActive(order) && (
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            <a
-              className="rounded-xl bg-[#25D366] py-2.5 text-center font-semibold text-white"
-              href={waLink(order.cookPhone, `Hi, it's about my Zimbo Eats order ${order.code}.`)}
-              target="_blank"
-              rel="noreferrer"
-            >
-              WhatsApp cook
-            </a>
-            <a className="rounded-xl py-2.5 text-center font-semibold ring-1 ring-stone-300" href={`tel:${order.cookPhone}`}>
-              Call cook
-            </a>
-          </div>
-        )}
-      </section>
-
-      <section className="mt-3 bg-white p-4 text-sm">
-        {order.lines.map((l) => (
-          <p key={l.menuItemId} className="flex justify-between py-0.5">
-            <span>
-              {l.qty}× {l.emoji} {l.name}
-            </span>
-            <span>{money(l.unitPrice * l.qty)}</span>
-          </p>
-        ))}
-        <p className="mt-2 flex justify-between border-t border-stone-200 pt-2 text-stone-600">
-          <span>Drop-off fee</span>
-          <span>{money(order.deliveryFee)}</span>
-        </p>
-        <p className="flex justify-between font-bold">
-          <span>Total · {paymentLabel[order.paymentMethod]}</span>
-          <span>{money(order.total)}</span>
-        </p>
-        <p className="mt-2 text-xs text-stone-500">Placed {timeAgo(order.createdAt)}</p>
-      </section>
-
-      {order.status === 'PENDING' && <CancelButton id={order.id} />}
-      {order.status === 'DELIVERED' && <RateBox order={order} />}
-
-      <p className="mt-6 text-center text-sm">
-        <Link to="/" className="font-semibold text-brand-700">
-          ← Back to food
-        </Link>
-      </p>
+              ))}
+            </ul>
+            <div className="my-3 h-px bg-stone-100" />
+            <Row label={order.courier === 'RIDER' ? `Drop-off fee · to ${order.riderName ?? 'rider'}` : 'Drop-off fee'} value={money(order.deliveryFee)} muted />
+            <Row label={`Total · ${paymentLabel[order.paymentMethod]}`} value={money(order.total)} strong />
+          </section>
+          <Link to="/" className="mt-4 flex items-center justify-center gap-2 py-3 text-sm font-bold text-brand-700">
+            <Icon name="ArrowLeft" size={18} /> Back to food
+          </Link>
+        </aside>
+      </div>
     </div>
   )
 }
@@ -103,20 +165,29 @@ function PaymentPanel({ order }: { order: Order }) {
   const [err, setErr] = useState<string | null>(null)
   const wallet = order.paymentMethod !== 'CASH'
   const number = order.payeeNumber
+  const split = paySplit(order)
+  const riderFee = split.rider > 0 && isActive(order)
   const canPayNow = wallet && order.paymentStatus === 'AWAITING_TRANSFER' && ['ACCEPTED', 'PREPARING', 'READY_FOR_PICKUP', 'OUT_FOR_DELIVERY'].includes(order.status)
   const tone =
-    order.paymentStatus === 'CONFIRMED' ? 'bg-brand-50 text-brand-800' : order.paymentStatus === 'DISPUTED' ? 'bg-red-50 text-red-800' : 'bg-amber-50 text-amber-900'
+    order.paymentStatus === 'CONFIRMED'
+      ? 'bg-brand-50 text-brand-900 ring-brand-100'
+      : order.paymentStatus === 'DISPUTED'
+        ? 'bg-red-50 text-red-900 ring-red-100'
+        : 'bg-amber-50 text-amber-950 ring-amber-100'
 
   if (order.paymentStatus === 'VOID') return null
   return (
-    <section className={`mx-4 mt-3 rounded-2xl p-4 text-sm ${tone}`}>
-      <p className="font-semibold">💳 {paymentStatusLabel[order.paymentStatus]}</p>
-      {wallet && order.status === 'PENDING' && <p className="mt-1">Don't send money yet. Wait for the cook to accept, so you never pay for an order that's declined.</p>}
+    <section className={`rounded-3xl p-5 text-sm ring-1 ${tone}`}>
+      <p className="flex items-center gap-2 font-extrabold">
+        <Icon name={order.paymentStatus === 'CONFIRMED' ? 'ShieldDone' : 'Wallet'} set="bold" size={20} />
+        {paymentStatusLabel[order.paymentStatus]}
+      </p>
+      {wallet && order.status === 'PENDING' && <p className="mt-2">Don't send money yet. Wait for the cook to accept, so you never pay for an order that's declined.</p>}
       {canPayNow && number && (
-        <div className="mt-2 space-y-2">
+        <div className="mt-3 space-y-3">
           <p>
-            Send <b>{money(order.total)}</b> to <b>{prettyPhone(number)}</b> ({order.paymentMethod === 'ECOCASH_DIRECT' ? 'EcoCash' : 'InnBucks'}). Use reference{' '}
-            <b>{order.code}</b> if your wallet asks for one.
+            Send <b>{money(split.cook)}</b> to <b>{prettyPhone(number)}</b> ({order.paymentMethod === 'ECOCASH_DIRECT' ? 'EcoCash' : 'InnBucks'}). Use reference <b>{order.code}</b> if your wallet asks
+            for one.
           </p>
           <Field label="Transaction reference from your SMS" error={err}>
             <input className={inputCls} value={ref} onChange={(e) => setRef(e.target.value)} placeholder="e.g. MP241202.1234.A56789" />
@@ -136,30 +207,43 @@ function PaymentPanel({ order }: { order: Order }) {
           </Button>
         </div>
       )}
-      {order.paymentStatus === 'AWAITING_CONFIRMATION' && <p className="mt-1">Ref: {order.paymentReference}. The cook will confirm once it reflects.</p>}
+      {order.paymentStatus === 'AWAITING_CONFIRMATION' && <p className="mt-2">Ref: {order.paymentReference}. The cook will confirm once it reflects.</p>}
+      {riderFee && (
+        <p className="mt-3 flex items-start gap-2 rounded-2xl bg-white/70 p-3">
+          <Icon name="Discovery" set="bold" size={18} className="mt-0.5 shrink-0" />
+          <span>
+            {wallet ? (
+              <>
+                Pay the <b>{money(split.rider)}</b> drop-off fee to <b>{order.riderName ?? 'your rider'}</b> when they arrive, in cash
+                {order.riderPayeeNumber ? <> or EcoCash to {prettyPhone(order.riderPayeeNumber)}</> : null}. The rider keeps the whole fee.
+              </>
+            ) : (
+              <>
+                Pay <b>{order.riderName ?? 'your rider'}</b> <b>{money(order.total)}</b> cash on handover: {money(split.cook)} for the food and {money(split.rider)} drop-off fee.
+              </>
+            )}
+          </span>
+        </p>
+      )}
     </section>
   )
 }
 
 function CancelButton({ id }: { id: string }) {
   const [sure, setSure] = useState(false)
-  return (
-    <div className="mx-4 mt-4">
-      {sure ? (
-        <div className="grid grid-cols-2 gap-2">
-          <Button tone="secondary" onClick={() => setSure(false)}>
-            Keep order
-          </Button>
-          <Button tone="danger" onClick={() => repo.transition(id, 'CANCELLED', 'BUYER', 'Cancelled by buyer before acceptance')}>
-            Yes, cancel
-          </Button>
-        </div>
-      ) : (
-        <Button tone="danger" block onClick={() => setSure(true)}>
-          Cancel order
-        </Button>
-      )}
+  return sure ? (
+    <div className="grid grid-cols-2 gap-2">
+      <Button tone="secondary" onClick={() => setSure(false)}>
+        Keep order
+      </Button>
+      <Button tone="danger" onClick={() => repo.transition(id, 'CANCELLED', 'BUYER', 'Cancelled by buyer before acceptance')}>
+        Yes, cancel
+      </Button>
     </div>
+  ) : (
+    <Button tone="danger" block onClick={() => setSure(true)}>
+      <Icon name="CloseSquare" size={18} /> Cancel order
+    </Button>
   )
 }
 
@@ -167,19 +251,36 @@ function RateBox({ order }: { order: Order }) {
   const [stars, setStars] = useState(0)
   const [text, setText] = useState('')
   if (order.rating)
-    return <p className="mx-4 mt-4 rounded-2xl bg-white p-4 text-center text-sm">You rated this {'★'.repeat(order.rating)}. Thanks!</p>
+    return (
+      <p className="flex items-center justify-center gap-2 card p-5 text-sm font-semibold">
+        You rated this
+        <span className="flex text-amber-400">
+          {Array.from({ length: order.rating }, (_, i) => (
+            <Icon key={i} name="Star" set="bold" size={16} />
+          ))}
+        </span>
+        Thanks!
+      </p>
+    )
   return (
-    <section className="mx-4 mt-4 rounded-2xl bg-white p-4">
-      <p className="font-semibold">How was it?</p>
-      <div className="mt-2 flex gap-1" role="radiogroup" aria-label="Rating">
+    <section className="card p-5">
+      <p className="font-extrabold">How was it?</p>
+      <div className="mt-3 flex gap-1" role="radiogroup" aria-label="Rating">
         {[1, 2, 3, 4, 5].map((n) => (
-          <button key={n} role="radio" aria-checked={stars === n} aria-label={`${n} stars`} onClick={() => setStars(n)} className={`text-3xl ${n <= stars ? 'text-ember-500' : 'text-stone-300'}`}>
-            ★
+          <button
+            key={n}
+            role="radio"
+            aria-checked={stars === n}
+            aria-label={`${n} stars`}
+            onClick={() => setStars(n)}
+            className={`transition active:scale-90 ${n <= stars ? 'scale-110 text-amber-400' : 'text-stone-300'}`}
+          >
+            <Icon name="Star" set={n <= stars ? 'bold' : 'light'} size={34} />
           </button>
         ))}
       </div>
-      <textarea className={`${inputCls} mt-2`} rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Portion size, taste, on time? (optional)" />
-      <Button className="mt-2" block disabled={!stars} onClick={() => repo.rateOrder(order.id, stars, text)}>
+      <textarea className={`${inputCls} mt-3`} rows={2} value={text} onChange={(e) => setText(e.target.value)} placeholder="Portion size, taste, on time? (optional)" />
+      <Button className="mt-3" block disabled={!stars} onClick={() => repo.rateOrder(order.id, stars, text)}>
         Submit rating
       </Button>
     </section>

@@ -265,5 +265,140 @@ await test('audit log is admin-only', async () => {
   await rejects(as(BUYER, `select public.log_audit('x','y','z')`), /permission denied/)
 })
 
+
+console.log('\nRiders & live tracking')
+const RIDER_U = '55555555-5555-4555-8555-555555555555'
+const RIDER2_U = '66666666-6666-4666-8666-666666666666'
+const BUYER3 = '77777777-7777-4777-8777-777777777777'
+const BUYER4 = '88888888-8888-4888-8888-888888888888'
+await db.exec(`insert into auth.users (id, is_anonymous) values ('${RIDER_U}', false), ('${RIDER2_U}', false), ('${BUYER3}', true), ('${BUYER4}', true)`)
+const applyRider = (uid, name) =>
+  as(uid, `select * from public.apply_as_rider('cut', $1, $2, '078 222 3333', 'BICYCLE', true, 'C22000001', '078 222 3333', true)`, [name, name + ' Moyo']).then((r) => r[0])
+let rider, rider2, job
+await test('anonymous buyers cannot apply as riders', () => rejects(applyRider(BUYER3, 'Anon'), /sign in/))
+await test('rider applies → PENDING; cannot go online or see jobs yet', async () => {
+  rider = await applyRider(RIDER_U, 'Tapiwa')
+  rider2 = await applyRider(RIDER2_U, 'Nyasha')
+  eq(rider.status, 'PENDING_APPROVAL')
+  await rejects(as(RIDER_U, `select public.rider_set_online(true)`), /approved/)
+  await rejects(as(RIDER_U, `select * from public.rider_open_jobs()`), /Riders only/)
+})
+await test('riders are private: buyers cannot list them', async () => {
+  eq((await as(BUYER, `select count(*)::int n from public.riders`))[0].n, 0)
+  eq((await as(BUYER, `select count(*)::int n from public.rider_private`))[0].n, 0)
+  await rejects(as(null, `select * from public.riders`), /permission denied/)
+})
+await test('only admins approve riders; approval is audited', async () => {
+  await rejects(as(RIDER_U, `select public.admin_review_rider($1, 'APPROVED')`, [rider.id]), /Admins only/)
+  for (const r of [rider, rider2]) await as(ADMIN, `select public.admin_review_rider($1, 'APPROVED', 'ID checked', true)`, [r.id])
+  eq((await db.query(`select count(*)::int n from public.audit_log where action = 'rider.review'`)).rows[0].n, 2)
+  await as(RIDER_U, `select public.rider_set_online(true)`)
+  await as(RIDER2_U, `select public.rider_set_online(true)`)
+})
+await test('cook accepts a delivery → courier defaults to the cook; no job posted', async () => {
+  job = await place(BUYER3, 'key-rider-0001', kuda, [{ menu_item_id: bowl.id, qty: 1 }])
+  const o = await move(COOK_KUDA, job.id, 'ACCEPTED')
+  eq(o.courier, 'COOK')
+  eq((await as(RIDER_U, `select count(*)::int n from public.rider_open_jobs()`))[0].n, 0)
+})
+await test('pickup orders cannot get a rider', async () => {
+  const p = await place(BUYER4, 'key-rider-pick', kuda, [{ menu_item_id: bowl.id, qty: 1 }], { fulfilment: 'PICKUP' })
+  await move(COOK_KUDA, p.id, 'ACCEPTED')
+  await rejects(as(COOK_KUDA, `select public.set_courier($1, true)`, [p.id]), /Pickup/)
+  await move(COOK_KUDA, p.id, 'PREPARING'); await move(COOK_KUDA, p.id, 'READY_FOR_PICKUP'); await move(COOK_KUDA, p.id, 'DELIVERED')
+})
+await test('cook asks for a rider → job board shows it without buyer name, phone or room', async () => {
+  await rejects(as(COOK_RUDO, `select public.set_courier($1, true)`, [job.id]), /not found/)
+  await as(COOK_KUDA, `select public.set_courier($1, true)`, [job.id])
+  const jobs = await as(RIDER_U, `select * from public.rider_open_jobs()`)
+  eq(jobs.length, 1)
+  eq([jobs[0].code, Number(jobs[0].delivery_fee)], [job.code, 0.3])
+  eq(['buyer_name', 'buyer_phone', 'drop_details'].some((k) => k in jobs[0]), false, 'job leaks buyer details:')
+  eq((await as(RIDER_U, `select count(*)::int n from public.orders`))[0].n, 0, 'rider reads order before taking it:')
+})
+await test('offline riders see no jobs and cannot accept', async () => {
+  await as(RIDER2_U, `select public.rider_set_online(false)`)
+  eq((await as(RIDER2_U, `select count(*)::int n from public.rider_open_jobs()`))[0].n, 0)
+  await rejects(as(RIDER2_U, `select public.rider_accept_job($1)`, [job.id]), /online/)
+  await as(RIDER2_U, `select public.rider_set_online(true)`)
+})
+await test('first rider to accept wins; the second is told it is taken', async () => {
+  const [o] = await as(RIDER_U, `select * from public.rider_accept_job($1)`, [job.id])
+  eq([o.rider_name, o.rider_phone], ['Tapiwa', '+263782223333'])
+  await rejects(as(RIDER2_U, `select public.rider_accept_job($1)`, [job.id]), /already took/)
+  eq((await as(RIDER2_U, `select count(*)::int n from public.rider_open_jobs()`))[0].n, 0)
+})
+await test('assigned rider can now read the order; the other rider cannot', async () => {
+  eq((await as(RIDER_U, `select buyer_phone from public.orders where id = $1`, [job.id]))[0].buyer_phone, '+263771234567')
+  eq((await as(RIDER_U, `select count(*)::int n from public.order_items where order_id = $1`, [job.id]))[0].n, 1)
+  eq((await as(RIDER2_U, `select count(*)::int n from public.orders`))[0].n, 0)
+})
+await test('cook cannot switch back to self-delivery once a rider took it', () =>
+  rejects(as(COOK_KUDA, `select public.set_courier($1, false)`, [job.id]), /already taken/))
+await test('rider cannot collect before the food is ready; cook cannot dispatch a rider order', async () => {
+  await move(COOK_KUDA, job.id, 'PREPARING')
+  await rejects(move(RIDER_U, job.id, 'OUT_FOR_DELIVERY'), /Can't move/)
+  await rejects(move(COOK_KUDA, job.id, 'OUT_FOR_DELIVERY'), /rider is delivering/)
+  await move(COOK_KUDA, job.id, 'READY_FOR_PICKUP')
+})
+await test('location sharing: courier only once on the way', () =>
+  rejects(as(RIDER_U, `select public.share_location($1, 'COURIER', -17.36, 30.19)`, [job.id]), /on the way/))
+await test('rider collects → OUT_FOR_DELIVERY, logged as RIDER', async () => {
+  const o = await move(RIDER_U, job.id, 'OUT_FOR_DELIVERY')
+  eq(o.status, 'OUT_FOR_DELIVERY')
+  eq((await db.query(`select actor_kind from public.order_events where order_id = $1 order by id desc limit 1`, [job.id])).rows[0].actor_kind, 'RIDER')
+})
+await test('only the courier shares COURIER; only the buyer shares BUYER', async () => {
+  await rejects(as(COOK_KUDA, `select public.share_location($1, 'COURIER', -17.36, 30.19)`, [job.id]), /Only the person delivering/)
+  await rejects(as(RIDER2_U, `select public.share_location($1, 'COURIER', -17.36, 30.19)`, [job.id]), /Only the person delivering/)
+  await rejects(as(BUYER, `select public.share_location($1, 'BUYER', -17.36, 30.19)`, [job.id]), /Not your order/)
+  await rejects(as(RIDER_U, `select public.share_location($1, 'COURIER', 95, 30.19)`, [job.id]), /Invalid|check/)
+  await as(RIDER_U, `select public.share_location($1, 'COURIER', -17.3601, 30.1902, 12)`, [job.id])
+  await as(BUYER3, `select public.share_location($1, 'BUYER', -17.3650, 30.1950, 30)`, [job.id])
+})
+await test('clients cannot write locations directly', () =>
+  rejects(as(RIDER_U, `insert into public.order_locations (order_id, party, lat, lng) values ($1, 'COURIER', 0, 0)`, [job.id]), /permission denied/))
+await test('stored point is rate-limited to one per 3 s', async () => {
+  await as(RIDER_U, `select public.share_location($1, 'COURIER', -17.0, 30.0)`, [job.id])
+  eq(Number((await db.query(`select lat from public.order_locations where order_id = $1 and party = 'COURIER'`, [job.id])).rows[0].lat), -17.3601)
+})
+await test('parties read locations; strangers do not', async () => {
+  eq((await as(BUYER3, `select count(*)::int n from public.order_locations`))[0].n, 2)
+  eq((await as(COOK_KUDA, `select count(*)::int n from public.order_locations`))[0].n, 2)
+  eq((await as(RIDER_U, `select count(*)::int n from public.order_locations`))[0].n, 2)
+  eq((await as(BUYER, `select count(*)::int n from public.order_locations`))[0].n, 0)
+  eq((await as(RIDER2_U, `select count(*)::int n from public.order_locations`))[0].n, 0)
+})
+await test('realtime channel rules: who may listen and who may send', async () => {
+  const ok = (uid, topic, send) => as(uid, `select private.tracking_topic_allowed($1, $2) ok`, [topic, send]).then((r) => r[0].ok)
+  const c = `order:${job.id}:courier`, b = `order:${job.id}:buyer`
+  eq(await Promise.all([ok(BUYER3, c, false), ok(COOK_KUDA, c, false), ok(RIDER_U, b, false)]), [true, true, true])
+  eq(await Promise.all([ok(RIDER_U, c, true), ok(BUYER3, b, true)]), [true, true])
+  eq(await Promise.all([ok(BUYER3, c, true), ok(COOK_KUDA, c, true), ok(RIDER_U, b, true)]), [false, false, false])
+  eq(await Promise.all([ok(BUYER, c, false), ok(RIDER2_U, c, false), ok(BUYER3, 'order:nonsense', false)]), [false, false, false])
+})
+await test('rider delivers → cash confirmed, locations deleted immediately', async () => {
+  const o = await move(RIDER_U, job.id, 'DELIVERED')
+  eq([o.status, o.payment_status], ['DELIVERED', 'CONFIRMED'])
+  eq((await db.query(`select count(*)::int n from public.order_locations where order_id = $1`, [job.id])).rows[0].n, 0)
+  await rejects(as(BUYER3, `select public.share_location($1, 'BUYER', -17.36, 30.19)`, [job.id]), /only on while/)
+})
+await test('a rider can release a job before collecting; it goes back on the board', async () => {
+  const j2 = await place(BUYER3, 'key-rider-0002', kuda, [{ menu_item_id: bowl.id, qty: 1 }])
+  await move(COOK_KUDA, j2.id, 'ACCEPTED')
+  await as(COOK_KUDA, `select public.set_courier($1, true)`, [j2.id])
+  await as(RIDER2_U, `select public.rider_accept_job($1)`, [j2.id])
+  await as(RIDER2_U, `select public.rider_release_job($1, 'Puncture')`, [j2.id])
+  eq((await as(RIDER_U, `select count(*)::int n from public.rider_open_jobs()`))[0].n, 1)
+  const [o] = await as(COOK_KUDA, `select * from public.set_courier($1, false)`, [j2.id])
+  eq([o.courier, o.rider_id], ['COOK', null])
+})
+await test('cook cannot hand a paid wallet order to a rider (fee already went to the cook)', async () => {
+  const w = await place(BUYER4, 'key-rider-0003', kuda, [{ menu_item_id: bowl.id, qty: 1 }], { pay: 'ECOCASH_DIRECT' })
+  await move(COOK_KUDA, w.id, 'ACCEPTED')
+  await as(BUYER4, `select public.submit_payment_reference($1, 'MP1234.5678')`, [w.id])
+  await rejects(as(COOK_KUDA, `select public.set_courier($1, true)`, [w.id]), /already paid/)
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

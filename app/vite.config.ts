@@ -26,6 +26,20 @@ export default defineConfig({
       workbox: {
         navigateFallback: '/index.html',
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
+        // Food photos: cache on first view so browsing stays fast on campus data bundles.
+        runtimeCaching: [
+          {
+            urlPattern: ({ url }) => url.pathname.startsWith('/food/'),
+            handler: 'CacheFirst',
+            options: { cacheName: 'food-photos', expiration: { maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 30 } },
+          },
+          // OpenStreetMap tiles for live tracking: the campus area is re-used on every order.
+          {
+            urlPattern: ({ url }) => url.hostname === 'tile.openstreetmap.org',
+            handler: 'CacheFirst',
+            options: { cacheName: 'map-tiles', expiration: { maxEntries: 400, maxAgeSeconds: 60 * 60 * 24 * 7 }, cacheableResponse: { statuses: [0, 200] } },
+          },
+        ],
       },
     }),
   ],

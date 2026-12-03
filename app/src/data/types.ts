@@ -17,6 +17,8 @@ export interface DropSpot {
   campusId: string
   name: string
   kind: 'ON_CAMPUS' | 'OFF_CAMPUS'
+  lat?: number | null // surveyed pin (D-24); demo positions come from lib/geo when missing
+  lng?: number | null
 }
 
 export type PaymentMethod = 'CASH' | 'ECOCASH_DIRECT' | 'INNBUCKS_DIRECT'
@@ -97,7 +99,7 @@ export interface StatusEvent {
   from: OrderStatus | null
   to: OrderStatus
   at: string // ISO
-  by: 'BUYER' | 'COOK' | 'ADMIN' | 'SYSTEM'
+  by: 'BUYER' | 'COOK' | 'RIDER' | 'ADMIN' | 'SYSTEM'
   reason?: string
 }
 
@@ -132,6 +134,51 @@ export interface Order {
   createdAt: string
   rating: number | null
   review: string | null
+  /** Who carries a delivery order: the cook, or a rider who took the job. null until accepted / for pickup. */
+  courier: 'COOK' | 'RIDER' | null
+  riderId: string | null
+  riderName: string | null // snapshot when a rider takes the job
+  riderPhone: string | null
+  riderPayeeNumber: string | null // rider's EcoCash for the drop-off fee (optional)
+}
+
+/** A delivery partner. Riders keep the full drop-off fee, paid to them directly by the buyer. */
+export interface Rider {
+  id: string
+  campusId: string
+  displayName: string
+  vehicle: 'FOOT' | 'BICYCLE' | 'MOTORBIKE'
+  isStudent: boolean
+  isVerified: boolean
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'SUSPENDED'
+  isOnline: boolean
+}
+
+/** What an online rider sees on the job board. No buyer name, phone or room until they take it. */
+export interface RiderJob {
+  orderId: string
+  code: string
+  cookName: string
+  pickupSpot: string
+  dropSpotName: string
+  deliveryFee: number
+  itemCount: number
+  foodSubtotal: number
+  total: number
+  paymentMethod: PaymentMethod
+  status: OrderStatus
+  requestedAt: string | null
+}
+
+export type LocationParty = 'BUYER' | 'COURIER'
+
+export interface LivePoint {
+  lat: number
+  lng: number
+  accuracy: number | null
+  heading: number | null
+  speed: number | null // m/s
+  at: string // ISO time the device took the reading
 }
 
 export interface CheckoutInput {

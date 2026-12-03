@@ -1,9 +1,13 @@
+import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { repo, useDbVersion } from '../../data/repo'
 import { useCart } from '../../store/cart'
 import { useSession } from '../../store/session'
 import { money, timeAgo } from '../../lib/format'
 import { buyerStatusText, isActive } from '../../lib/orderFlow'
+import { linePhoto } from '../../lib/photos'
+import { FoodImage } from '../../components/FoodArt'
+import { Icon } from '../../components/Icon'
 import { Badge, EmptyState, PageHeader } from '../../components/ui'
 
 export default function Orders() {
@@ -12,13 +16,17 @@ export default function Orders() {
   const cart = useCart()
   const nav = useNavigate()
   const orders = repo.myOrders(myOrderIds)
+  const [tab, setTab] = useState<'active' | 'past'>(() => (orders.some(isActive) ? 'active' : 'past'))
 
   if (!orders.length)
     return (
       <>
         <PageHeader title="Orders" />
-        <EmptyState emoji="🧾" title="No orders yet">
-          Your orders will show up here.
+        <EmptyState icon="Paper" title="No orders yet">
+          Your orders will show up here.{' '}
+          <Link to="/" className="font-bold text-brand-700">
+            Order something
+          </Link>
         </EmptyState>
       </>
     )
@@ -34,30 +42,63 @@ export default function Orders() {
     nav('/cart')
   }
 
+  const active = orders.filter(isActive)
+  const past = orders.filter((o) => !isActive(o))
+  const list = tab === 'active' ? active : past
+
   return (
     <div>
       <PageHeader title="Orders" />
-      <ul className="space-y-2 p-3">
-        {orders.map((o) => (
-          <li key={o.id} className="rounded-2xl bg-white p-3 ring-1 ring-stone-200">
-            <Link to={`/order/${o.id}`} className="block">
-              <div className="flex items-center justify-between">
-                <p className="font-semibold">{o.cookName}</p>
-                {isActive(o) ? <Badge tone="green">{buyerStatusText(o).title}</Badge> : <Badge>{buyerStatusText(o).title}</Badge>}
-              </div>
-              <p className="mt-0.5 truncate text-sm text-stone-600">{o.lines.map((l) => `${l.qty}× ${l.name}`).join(', ')}</p>
-              <p className="mt-0.5 text-xs text-stone-500">
-                {o.code} · {money(o.total)} · {timeAgo(o.createdAt)}
-              </p>
-            </Link>
-            {!isActive(o) && (
-              <button onClick={() => reorder(o.id)} className="mt-2 text-sm font-semibold text-brand-700">
-                ↻ Order again
-              </button>
-            )}
-          </li>
-        ))}
-      </ul>
+      <div className="container-app mt-2">
+        <div className="inline-grid grid-cols-2 gap-1 rounded-2xl bg-white p-1 shadow-soft ring-1 ring-black/5">
+          {(
+            [
+              ['active', `Active (${active.length})`],
+              ['past', `Past (${past.length})`],
+            ] as const
+          ).map(([k, label]) => (
+            <button key={k} onClick={() => setTab(k)} className={`rounded-xl px-5 py-2 text-sm font-bold transition ${tab === k ? 'bg-ink text-white' : 'text-stone-500'}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {list.length ? (
+          <ul className="mt-4 grid gap-3 md:grid-cols-2">
+            {list.map((o) => {
+              const st = buyerStatusText(o)
+              return (
+                <li key={o.id} className="animate-fade-up card p-4">
+                  <Link to={`/order/${o.id}`} className="flex gap-3">
+                    <div className="flex -space-x-4">
+                      {o.lines.slice(0, 2).map((l) => (
+                        <FoodImage key={l.menuItemId} photo={linePhoto(l.name)} alt="" tag={false} className="size-16 ring-2 ring-white" rounded="rounded-2xl" />
+                      ))}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="truncate font-extrabold">{o.cookName}</p>
+                        <Badge tone={isActive(o) ? 'green' : ['REJECTED', 'CANCELLED', 'DELIVERY_FAILED'].includes(o.status) ? 'red' : 'stone'}>{st.title}</Badge>
+                      </div>
+                      <p className="mt-0.5 truncate text-sm text-muted">{o.lines.map((l) => `${l.qty}× ${l.name}`).join(', ')}</p>
+                      <p className="mt-1 text-xs font-semibold text-stone-500">
+                        {o.code} · <span className="text-ink">{money(o.total)}</span> · {timeAgo(o.createdAt)}
+                      </p>
+                    </div>
+                  </Link>
+                  {!isActive(o) && (
+                    <button onClick={() => reorder(o.id)} className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-brand-50 py-2.5 text-sm font-bold text-brand-700 transition hover:bg-brand-100">
+                      <Icon name="Swap" size={18} /> Order again
+                    </button>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        ) : (
+          <EmptyState icon="Paper" title={tab === 'active' ? 'No active orders' : 'No past orders'} />
+        )}
+      </div>
     </div>
   )
 }

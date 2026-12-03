@@ -2,21 +2,43 @@ import { Link } from 'react-router'
 import type { MenuItem } from '../data/types'
 import { repo } from '../data/repo'
 import { money } from '../lib/format'
-import { PlatesLeft } from './PlatesLeft'
+import { dishPhoto } from '../lib/photos'
+import { useCart } from '../store/cart'
+import { FoodImage } from './FoodArt'
+import { Icon } from './Icon'
+import { AddButton, Badge, Stepper } from './ui'
 
-/** Horizontal-scroll dish card on Home: dish first, cook second (people crave dishes, not kitchens). */
-export function DishTile({ item }: { item: MenuItem }) {
+/** Dish card on Home/Search: dish first, cook second (people crave dishes, not kitchens). */
+export function DishTile({ item, onAdd, className = 'w-44 sm:w-52' }: { item: MenuItem; onAdd?: (m: MenuItem, from?: HTMLElement) => void; className?: string }) {
   const cook = repo.cook(item.cookId)
+  const { qty, cookId, setQty } = useCart()
+  const inCart = cookId === item.cookId ? qty[item.id] ?? 0 : 0
+  const maxed = item.platesLeft !== null && inCart >= item.platesLeft
+  const low = item.platesLeft !== null && item.platesLeft > 0 && item.platesLeft <= 5
+
   return (
-    <Link to={`/kitchen/${item.cookId}#${item.id}`} className="w-36 shrink-0 rounded-2xl bg-white p-2 ring-1 ring-stone-200">
-      <div className="grid h-24 place-items-center rounded-xl bg-gradient-to-br from-amber-50 to-brand-50 text-5xl" aria-hidden>
-        {item.emoji}
+    <Link to={`/kitchen/${item.cookId}#${item.id}`} className={`group shrink-0 ${className}`}>
+      <div className="relative">
+        <FoodImage photo={dishPhoto(item)} alt={item.name} zoom className="aspect-[4/3] w-full shadow-soft" rounded="rounded-3xl" />
+        {low && (
+          <Badge tone="white" className="absolute top-2.5 left-2.5 text-red-600">
+            <Icon name="TimeCircle" set="bold" size={13} /> {item.platesLeft} left
+          </Badge>
+        )}
+        {onAdd && (
+          <div className="absolute right-2.5 bottom-2.5" onClick={(e) => e.preventDefault()}>
+            {inCart ? (
+              <Stepper size="sm" tone="brand" value={inCart} label={item.name} onDec={() => setQty(item.id, inCart - 1)} onInc={() => onAdd(item)} incDisabled={maxed} />
+            ) : (
+              <AddButton onClick={(el) => onAdd(item, el)} label={`Add ${item.name}`} />
+            )}
+          </div>
+        )}
       </div>
-      <p className="mt-2 line-clamp-2 text-sm leading-tight font-semibold">{item.name}</p>
-      <p className="truncate text-xs text-stone-500">{cook?.displayName}</p>
-      <div className="mt-1 flex items-center justify-between">
-        <span className="text-sm font-bold">{money(item.price)}</span>
-        <PlatesLeft n={item.platesLeft} compact />
+      <div className="px-1 pt-2.5">
+        <p className="line-clamp-1 text-[15px] font-extrabold tracking-tight">{item.name}</p>
+        <p className="truncate text-xs text-muted">{cook?.displayName}</p>
+        <p className="mt-1 text-[15px] font-extrabold text-brand-700 tabular-nums">{money(item.price)}</p>
       </div>
     </Link>
   )
