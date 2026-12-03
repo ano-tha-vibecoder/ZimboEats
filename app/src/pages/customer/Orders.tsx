@@ -72,7 +72,7 @@ export default function Orders() {
                   <Link to={`/order/${o.id}`} className="flex gap-3">
                     <div className="flex -space-x-4">
                       {o.lines.slice(0, 2).map((l) => (
-                        <FoodImage key={l.menuItemId} photo={linePhoto(l.name)} alt="" tag={false} className="size-16 ring-2 ring-white" rounded="rounded-2xl" />
+                        <FoodImage key={l.menuItemId} photo={linePhoto(l.name, l.menuItemId)} alt="" tag={false} className="size-16 ring-2 ring-white" rounded="rounded-2xl" />
                       ))}
                     </div>
                     <div className="min-w-0 flex-1">

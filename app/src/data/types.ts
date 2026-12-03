@@ -54,6 +54,7 @@ export interface Cook {
   ratingCount: number
   tags: string[]
   commissionRate: number // 0.10 default; founding-cook override possible
+  coverUrl?: string | null // the cook's own kitchen/food photo (uploaded)
 }
 
 export interface MenuItem {
@@ -66,6 +67,7 @@ export interface MenuItem {
   category: 'Meals' | 'Fast food' | 'Snacks' | 'Drinks' | 'Baked'
   available: boolean
   platesLeft: number | null // null = unlimited; home cooks batch-cook so this is usually set
+  photoUrl?: string | null // the cook's own photo of this dish (uploaded); otherwise a labelled sample is shown
 }
 
 export type OrderStatus =

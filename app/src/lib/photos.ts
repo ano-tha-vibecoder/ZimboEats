@@ -1,6 +1,7 @@
 /**
  * Food photography.
- * Cooks can't upload photos yet, so dishes get a licensed sample photo (Wikimedia Commons, see data/photoCredits.ts):
+ * A cook's own uploaded photo always wins. Until a cook uploads one, dishes get a licensed sample photo
+ * (Wikimedia Commons, see data/photoCredits.ts):
  *  - Demo mode: matched to the seed dish.
  *  - Live mode: matched by keyword and flagged `sample: true`, so the UI labels it "Sample photo"
  *    and never passes a stock picture off as a real cook's food.
@@ -42,21 +43,34 @@ const byCategory: Record<MenuItem['category'], string> = {
   Drinks: 'orange-drink',
 }
 
-export function dishPhoto(item: Pick<MenuItem, 'id' | 'name' | 'category'>): Photo {
+export function dishPhoto(item: Pick<MenuItem, 'id' | 'name' | 'category'> & { photoUrl?: string | null }): Photo {
+  if (item.photoUrl) return { src: item.photoUrl, sample: false }
   if (repo.mode === 'demo' && demoDish[item.id]) return { src: p(demoDish[item.id]), sample: false }
   const hit = keywords.find(([re]) => re.test(item.name))
   return { src: p(hit ? hit[1] : byCategory[item.category] ?? 'sadza-greens'), sample: true }
 }
 
-/** Order lines only keep name + emoji, so match by name. */
-export function linePhoto(name: string): Photo {
-  return dishPhoto({ id: '', name, category: 'Meals' })
+/** Order lines keep the dish id when it still exists (for the cook's photo), else match by name. */
+export function linePhoto(name: string, menuItemId?: string): Photo {
+  const item = menuItemId ? findItem(menuItemId) : undefined
+  return item ? dishPhoto(item) : dishPhoto({ id: '', name, category: 'Meals' })
+}
+
+function findItem(id: string): MenuItem | undefined {
+  for (const c of repo.campuses()) {
+    const hit = repo.allMenuForCampus(c.id).find((m) => m.id === id)
+    if (hit) return hit
+  }
+  return undefined
 }
 
 export function cookPhoto(cook: Cook): Photo {
+  if (cook.coverUrl) return { src: cook.coverUrl, sample: false }
+  const menu = repo.menuFor(cook.id)
+  const own = menu.find((m) => m.photoUrl)
+  if (own) return dishPhoto(own)
   if (repo.mode === 'demo' && demoCook[cook.id]) return { src: p(demoCook[cook.id]), sample: false }
-  const first = repo.menuFor(cook.id)[0]
-  return first ? dishPhoto(first) : { src: p('spread-sadza'), sample: true }
+  return menu[0] ? dishPhoto(menu[0]) : { src: p('spread-sadza'), sample: true }
 }
 
 export const categoryPhoto: Record<MenuItem['category'] | 'All', string> = {

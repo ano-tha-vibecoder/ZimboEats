@@ -33,6 +33,12 @@ export default defineConfig({
             handler: 'CacheFirst',
             options: { cacheName: 'food-photos', expiration: { maxEntries: 120, maxAgeSeconds: 60 * 60 * 24 * 30 } },
           },
+          // Cooks' own food photos (Supabase Storage). File names change on every upload, so cache-first is safe.
+          {
+            urlPattern: ({ url }) => url.pathname.includes('/storage/v1/object/public/food-photos/'),
+            handler: 'CacheFirst',
+            options: { cacheName: 'cook-photos', expiration: { maxEntries: 200, maxAgeSeconds: 60 * 60 * 24 * 30 }, cacheableResponse: { statuses: [0, 200] } },
+          },
           // OpenStreetMap tiles for live tracking: the campus area is re-used on every order.
           {
             urlPattern: ({ url }) => url.hostname === 'tile.openstreetmap.org',

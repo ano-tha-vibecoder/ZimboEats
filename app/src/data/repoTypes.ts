@@ -96,6 +96,10 @@ export interface Repo {
   rateOrder(orderId: string, rating: number, review: string): Promise<void>
   updateMenuItem(id: string, patch: Partial<Pick<MenuItem, 'available' | 'platesLeft' | 'price'>>): Promise<void>
   setAcceptingOrders(cookId: string, accepting: boolean): Promise<void>
+  /** Cook: set (compressed image) or remove (null) the photo of one dish. */
+  setDishPhoto(menuItemId: string, photo: Blob | null): Promise<void>
+  /** Cook: set or remove the kitchen cover photo. */
+  setCoverPhoto(cookId: string, photo: Blob | null): Promise<void>
   joinWaitlist(campusId: string): Promise<void>
 
   // accounts (live mode)

@@ -2,8 +2,9 @@ import { repo, useDbVersion } from '../../data/repo'
 import { useActiveCook } from './useActiveCook'
 import { money } from '../../lib/format'
 import { CookSwitcher } from './CookOrders'
-import { FoodImage } from '../../components/FoodArt'
-import { dishPhoto } from '../../lib/photos'
+import { PhotoPicker } from '../../components/PhotoPicker'
+import { Icon } from '../../components/Icon'
+import { cookPhoto, dishPhoto } from '../../lib/photos'
 
 /** "Today's menu": the cook's daily routine. Set how many plates you cooked and flip items on/off. */
 export default function CookMenu() {
@@ -21,14 +22,33 @@ export default function CookMenu() {
         </div>
         <CookSwitcher />
       </header>
+      <section className="mx-3 mt-3 flex items-center gap-4 rounded-3xl bg-white p-4 shadow-soft ring-1 ring-black/5 sm:mx-6 lg:mx-8">
+        <PhotoPicker
+          photo={cookPhoto(cook)}
+          label="kitchen cover"
+          hasOwn={!!cook.coverUrl}
+          isOwnPhoto={!!cook.coverUrl || menu.some((m) => m.photoUrl)}
+          className="h-24 w-32 sm:h-28 sm:w-40"
+          onSave={(blob) => repo.setCoverPhoto(cook.id, blob)}
+        />
+        <div className="min-w-0 flex-1 text-sm">
+          <p className="font-extrabold">Your photos sell your food</p>
+          <ul className="mt-1 space-y-0.5 text-xs text-stone-600">
+            <li className="flex gap-1.5"><Icon name="TickSquare" size={14} className="mt-0.5 shrink-0 text-brand-600" /> Use daylight near a window, no flash</li>
+            <li className="flex gap-1.5"><Icon name="TickSquare" size={14} className="mt-0.5 shrink-0 text-brand-600" /> Shoot a real plate you sell, from above</li>
+            <li className="flex gap-1.5"><Icon name="TickSquare" size={14} className="mt-0.5 shrink-0 text-brand-600" /> Only your own food. No photos from the internet</li>
+          </ul>
+          <p className="mt-1 text-[11px] text-muted">This one is your kitchen cover. Add a photo to each dish below too.</p>
+        </div>
+      </section>
       <p className="px-4 pt-4 text-sm text-stone-600 sm:px-6 lg:px-8">
         Set how many plates you've cooked. When it hits 0, buyers see <b>Sold out</b>, so you never take orders you can't fill.
       </p>
       <ul className="grid gap-3 p-3 sm:p-6 lg:grid-cols-2 lg:p-8">
         {menu.map((m) => (
-          <li key={m.id} className="rounded-3xl bg-white p-4 shadow-soft ring-1 ring-black/5">
-            <div className="flex items-center gap-3">
-              <FoodImage photo={dishPhoto(m)} alt="" tag={false} className="size-14 shrink-0" rounded="rounded-xl" />
+          <li key={m.id} className="min-w-0 rounded-3xl bg-white p-4 shadow-soft ring-1 ring-black/5">
+            <div className="flex items-start gap-3">
+              <PhotoPicker photo={dishPhoto(m)} label={m.name} hasOwn={!!m.photoUrl} className="size-20" rounded="rounded-2xl" onSave={(blob) => repo.setDishPhoto(m.id, blob)} />
               <div className="min-w-0 flex-1">
                 <p className="truncate font-semibold">{m.name}</p>
                 <p className="text-sm text-stone-600">{money(m.price)}</p>
@@ -68,7 +88,7 @@ export default function CookMenu() {
           </li>
         ))}
       </ul>
-      <p className="px-4 pb-4 text-xs text-stone-500">Adding new dishes and photos comes with the real backend (next stage).</p>
+      <p className="px-4 pb-4 text-xs text-stone-500 sm:px-6 lg:px-8">Adding new dishes comes next. Photos are shrunk on your phone before upload to save data.</p>
     </div>
   )
 }

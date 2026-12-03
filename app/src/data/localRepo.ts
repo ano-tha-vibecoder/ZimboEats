@@ -9,6 +9,7 @@ import type { CheckoutInput, Cook, LivePoint, LocationParty, MenuItem, Order, Or
 import { RepoError, type Repo } from './repoTypes'
 import { canTransition } from '../lib/orderFlow'
 import { bearing, demoKitchenPosition, lerp, pinFromDetails, spotPosition } from '../lib/geo'
+import { blobToDataUrl } from '../lib/imageCompress'
 import { fromCents, isWithinHours, newId, normaliseZwPhone, orderCode, roundMoney, toCents } from '../lib/format'
 
 const KEY = 'ze.db.v2'
@@ -53,6 +54,16 @@ function commit() {
   localStorage.setItem(KEY, JSON.stringify(db))
   ver++
   listeners.forEach((l) => l())
+}
+
+/** Photos can fill this browser's ~5 MB storage in demo mode; undo the change if so. */
+function safeCommit() {
+  try {
+    commit()
+  } catch {
+    db = load()
+    throw new RepoError('This demo has no room left for photos on this device. Use "Reset demo" in Profile.')
+  }
 }
 
 window.addEventListener('storage', (e) => {
@@ -268,6 +279,20 @@ export const localRepo: Repo = {
     if (!c) throw new RepoError('Cook not found.')
     c.acceptingOrders = accepting
     commit()
+  },
+
+  // Demo: photos are kept on this device as data URLs (no upload).
+  async setDishPhoto(menuItemId, blob) {
+    const m = db.menu.find((x) => x.id === menuItemId)
+    if (!m) throw new RepoError('Dish not found.')
+    m.photoUrl = blob ? await blobToDataUrl(blob) : null
+    safeCommit()
+  },
+  async setCoverPhoto(cookId, blob) {
+    const c = localRepo.cook(cookId)
+    if (!c) throw new RepoError('Kitchen not found.')
+    c.coverUrl = blob ? await blobToDataUrl(blob) : null
+    safeCommit()
   },
 
   async joinWaitlist() {

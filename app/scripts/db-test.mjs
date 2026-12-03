@@ -400,5 +400,26 @@ await test('cook cannot hand a paid wallet order to a rider (fee already went to
   await rejects(as(COOK_KUDA, `select public.set_courier($1, true)`, [w.id]), /already paid/)
 })
 
+
+console.log('\nFood photos')
+await test('cook sets a photo path in their own folder', async () => {
+  await as(COOK_KUDA, `update public.menu_items set image_path = $1 where id = $2`, [`${kuda}/m-1.webp`, bowl.id])
+  await as(COOK_KUDA, `update public.cooks set cover_path = $1 where id = $2`, [`${kuda}/cover-1.webp`, kuda])
+  eq((await db.query(`select image_path from public.menu_items where id = $1`, [bowl.id])).rows[0].image_path, `${kuda}/m-1.webp`)
+})
+await test("cook cannot point at another kitchen's folder or escape it", async () => {
+  await rejects(as(COOK_KUDA, `update public.menu_items set image_path = $1 where id = $2`, [`${rudo}/stolen.webp`, bowl.id]), /menu_items_image_in_own_folder/)
+  await rejects(as(COOK_KUDA, `update public.menu_items set image_path = $1 where id = $2`, [`${kuda}/../${rudo}/x.webp`, bowl.id]), /menu_items_image_in_own_folder/)
+  await rejects(as(COOK_KUDA, `update public.cooks set cover_path = $1 where id = $2`, [`${rudo}/cover.webp`, kuda]), /cooks_cover_in_own_folder/)
+})
+await test("cook cannot change another cook's photo", async () => {
+  await as(COOK_RUDO, `update public.menu_items set image_path = null where id = $1`, [bowl.id])
+  eq((await db.query(`select image_path from public.menu_items where id = $1`, [bowl.id])).rows[0].image_path, `${kuda}/m-1.webp`)
+})
+await test('storage folder check: only the owner of the kitchen folder', async () => {
+  const ok = (uid, name) => as(uid, `select private.owns_cook_folder($1) ok`, [name]).then((r) => r[0].ok)
+  eq(await Promise.all([ok(COOK_KUDA, `${kuda}/a.webp`), ok(COOK_RUDO, `${kuda}/a.webp`), ok(BUYER, `${kuda}/a.webp`), ok(COOK_KUDA, 'not-a-uuid/a.webp')]), [true, false, false, false])
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)

@@ -14,6 +14,29 @@ const url = import.meta.env.VITE_SUPABASE_URL as string
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string
 export const supabase = createClient(url, key, { auth: { persistSession: true, autoRefreshToken: true } })
 
+// ---------- food photos (public Storage bucket, files under <cook_id>/) ----------
+const BUCKET = 'food-photos'
+const photoUrl = (path: string | null | undefined) => (path ? supabase.storage.from(BUCKET).getPublicUrl(path).data.publicUrl : null)
+const pathFromUrl = (u: string | null | undefined) => (u ? (u.split(`/object/public/${BUCKET}/`)[1] ?? null) : null)
+
+/** Upload a new file, point the row at it, then delete the old file. Old file stays if the row update fails. */
+async function replacePhoto(folder: string, name: string, blob: Blob | null, oldUrl: string | null | undefined, save: (path: string | null) => Promise<{ error: PostgrestError | null }>) {
+  let path: string | null = null
+  if (blob) {
+    const ext = blob.type === 'image/webp' ? 'webp' : 'jpg'
+    path = `${folder}/${name}-${Date.now()}.${ext}`
+    const up = await supabase.storage.from(BUCKET).upload(path, blob, { contentType: blob.type, cacheControl: '31536000', upsert: false })
+    if (up.error) fail(up.error)
+  }
+  const { error } = await save(path)
+  if (error) {
+    if (path) await supabase.storage.from(BUCKET).remove([path])
+    fail(error)
+  }
+  const old = pathFromUrl(oldUrl)
+  if (old) await supabase.storage.from(BUCKET).remove([old]) // best effort
+}
+
 // ---------- row → model mapping ----------
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const hhmm = (t: string) => t.slice(0, 5)
@@ -40,6 +63,7 @@ function toCook(r: any, opts: any[]): Cook {
     ratingCount: r.rating_count,
     tags: r.tags,
     commissionRate: Number(r.commission_rate),
+    coverUrl: photoUrl(r.cover_path),
   }
 }
 
@@ -53,6 +77,7 @@ const toItem = (r: any): MenuItem => ({
   category: r.category,
   available: r.available,
   platesLeft: r.plates_left,
+  photoUrl: photoUrl(r.image_path),
 })
 
 function toOrder(r: any): Order {
@@ -274,6 +299,20 @@ export const supabaseRepo: Repo = {
   async setAcceptingOrders(cookId, accepting) {
     const { error } = await supabase.from('cooks').update({ accepting_orders: accepting }).eq('id', cookId)
     if (error) fail(error)
+    await loadAll()
+  },
+  async setDishPhoto(menuItemId, blob) {
+    const item = menu.find((m) => m.id === menuItemId)
+    if (!item) throw new RepoError('Dish not found.')
+    await replacePhoto(item.cookId, `dish-${menuItemId}`, blob, item.photoUrl, async (path) =>
+      supabase.from('menu_items').update({ image_path: path }).eq('id', menuItemId),
+    )
+    await loadAll()
+  },
+  async setCoverPhoto(cookId, blob) {
+    const cook = cooks.find((c) => c.id === cookId)
+    if (!cook) throw new RepoError('Kitchen not found.')
+    await replacePhoto(cookId, 'cover', blob, cook.coverUrl, async (path) => supabase.from('cooks').update({ cover_path: path }).eq('id', cookId))
     await loadAll()
   },
   async joinWaitlist(campusId) {

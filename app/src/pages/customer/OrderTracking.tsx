@@ -139,7 +139,7 @@ export default function OrderTracking() {
             <ul className="space-y-3">
               {order.lines.map((l) => (
                 <li key={l.menuItemId} className="flex items-center gap-3 text-sm">
-                  <FoodImage photo={linePhoto(l.name)} alt="" tag={false} className="size-11 shrink-0" rounded="rounded-xl" />
+                  <FoodImage photo={linePhoto(l.name, l.menuItemId)} alt="" tag={false} className="size-11 shrink-0" rounded="rounded-xl" />
                   <span className="min-w-0 flex-1 truncate">
                     <b>{l.qty}×</b> {l.name}
                   </span>
