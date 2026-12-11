@@ -4,12 +4,19 @@ import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      // react-iconly's `module` entry is a 478 KB single file that can't be tree-shaken.
+      // Its per-icon ESM build (index.mjs + chunks) can, so only the ~30 icons we use ship.
+      'react-iconly': 'react-iconly/dist/index.mjs',
+    },
+  },
   plugins: [
     react(),
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.svg'],
+      includeAssets: ['favicon.svg', 'apple-touch-icon.png'],
       manifest: {
         name: 'Zimbo Eats',
         short_name: 'Zimbo Eats',
@@ -19,7 +26,9 @@ export default defineConfig({
         display: 'standalone',
         start_url: '/',
         icons: [
-          // TODO before launch: add 192/512 PNG + maskable icons (some Android launchers ignore SVG).
+          { src: '/pwa-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/pwa-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: '/pwa-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
           { src: '/favicon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
         ],
       },

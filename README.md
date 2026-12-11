@@ -9,6 +9,7 @@ A campus-first food marketplace for Zimbabwe. Student and home cooks sell plates
 | `docs/01-prd.md` | PRD v0.1 (needs a v0.2 refresh for the pivot) |
 | `docs/01b-open-decisions.md` | Decisions, both open and resolved |
 | `docs/02-campus-pivot-and-research.md` | Pivot, competitor research and differentiators |
+| `docs/04-launch-checklist.md` | **What's left before going live** |
 | `PROGRESS_LOG.md` | Running log |
 | `app/` | PWA prototype |
 
@@ -22,5 +23,8 @@ pnpm dev        # http://localhost:5173
 - All data is **demo data in your browser's localStorage**. Use **Me → Reset demo data** to start over.
 - Cooks only show as open inside their serving hours (e.g. Rudo Bakes runs 07:00–22:00).
 
+## Deploy
+Vercel, with **Root Directory = `app`** (`app/vercel.json` holds build, SPA routing and security headers). Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`; leave them unset for a demo-data build.
+
 ## Current stage
-Clickable prototype done. **Next:** Supabase backend (schema, RLS, order RPCs, phone OTP).
+Supabase backend, riders, live tracking and cook photos are built (dev project `zimbo-eats-dev`). **Next:** see `docs/04-launch-checklist.md`.

@@ -1,4 +1,5 @@
 import { StrictMode } from 'react'
+import type React from 'react'
 import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, RouterProvider } from 'react-router'
 import './index.css'
@@ -12,20 +13,14 @@ import Checkout from './pages/customer/Checkout'
 import OrderTracking from './pages/customer/OrderTracking'
 import Orders from './pages/customer/Orders'
 import Me from './pages/customer/Me'
-import CookOrders from './pages/cook/CookOrders'
-import CookMenu from './pages/cook/CookMenu'
-import CookEarnings from './pages/cook/CookEarnings'
-import CookApply from './pages/cook/CookApply'
-import AdminHome from './pages/admin/AdminHome'
-import RiderLayout from './pages/rider/RiderLayout'
-import RiderHome from './pages/rider/RiderHome'
-import RiderEarnings from './pages/rider/RiderEarnings'
-import RiderApply from './pages/rider/RiderApply'
 import { repo } from './data/repo'
+
+// Cook, rider and admin screens load on demand so buyers on campus data bundles don't download them.
+const page = (load: () => Promise<{ default: React.ComponentType }>) => async () => ({ Component: (await load()).default })
 
 const router = createBrowserRouter([
   { path: '/welcome', element: <Welcome /> },
-  { path: '/cook/apply', element: <div className="mx-auto min-h-dvh max-w-2xl bg-canvas sm:py-6"><CookApply /></div> },
+  { path: '/cook/apply', lazy: page(() => import('./pages/cook/CookApply').then((m) => ({ default: () => <div className="mx-auto min-h-dvh max-w-2xl bg-canvas sm:py-6"><m.default /></div> }))) },
   {
     element: <BuyerLayout />,
     children: [
@@ -42,20 +37,20 @@ const router = createBrowserRouter([
   {
     element: <CookLayout />,
     children: [
-      { path: '/cook', element: <CookOrders /> },
-      { path: '/cook/menu', element: <CookMenu /> },
-      { path: '/cook/earnings', element: <CookEarnings /> },
+      { path: '/cook', lazy: page(() => import('./pages/cook/CookOrders')) },
+      { path: '/cook/menu', lazy: page(() => import('./pages/cook/CookMenu')) },
+      { path: '/cook/earnings', lazy: page(() => import('./pages/cook/CookEarnings')) },
     ],
   },
-  { path: '/rider/apply', element: <div className="mx-auto min-h-dvh max-w-2xl bg-canvas sm:py-6"><RiderApply /></div> },
+  { path: '/rider/apply', lazy: page(() => import('./pages/rider/RiderApply').then((m) => ({ default: () => <div className="mx-auto min-h-dvh max-w-2xl bg-canvas sm:py-6"><m.default /></div> }))) },
   {
-    element: <RiderLayout />,
+    lazy: page(() => import('./pages/rider/RiderLayout')),
     children: [
-      { path: '/rider', element: <RiderHome /> },
-      { path: '/rider/earnings', element: <RiderEarnings /> },
+      { path: '/rider', lazy: page(() => import('./pages/rider/RiderHome')) },
+      { path: '/rider/earnings', lazy: page(() => import('./pages/rider/RiderEarnings')) },
     ],
   },
-  { path: '/admin', element: <AdminHome /> },
+  { path: '/admin', lazy: page(() => import('./pages/admin/AdminHome')) },
   { path: '*', element: <Welcome /> },
 ])
 

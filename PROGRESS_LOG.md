@@ -29,3 +29,11 @@
 - BLOCKER: enable **Anonymous sign-ins** in Supabase → Authentication → Sign In / Providers. Until then buyers can't get a session.
 - To make yourself admin: sign in once via /admin, then run `insert into admins (user_id, role) select id, 'SUPER' from auth.users where email = '<you>';` in the SQL editor.
 - Advisor warnings left on purpose: RPCs are SECURITY DEFINER and check the caller themselves. Leaked-password protection is irrelevant (no passwords used).
+
+## 2026-12-11: launch prep
+- Build, lint and 66/66 DB tests pass.
+- Buyer first-load JS cut from ~241 KB to ~191 KB gzipped: react-iconly now resolves to its tree-shakable ESM build (only the icons used ship), and cook/rider/admin screens load on demand.
+- PWA: real PNG icons (192, 512, maskable 512, apple-touch). Android install prompt needs these.
+- `app/vercel.json`: SPA rewrites, long cache for hashed assets, no-cache for sw/index, CSP + security headers. Smoke-tested every route under the CSP in Chromium: no errors.
+- `docs/04-launch-checklist.md`: ordered list of what's left (test link vs real pilot).
+- Blocked: dev Supabase project was hibernated and DB logins failed; Vercel needs team access approved.
