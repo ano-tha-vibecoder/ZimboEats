@@ -9,6 +9,7 @@ import { linePhoto } from '../../lib/photos'
 import { FoodImage } from '../../components/FoodArt'
 import { Icon } from '../../components/Icon'
 import { Badge, EmptyState, PageHeader } from '../../components/ui'
+import { EmailSignIn } from '../../components/EmailSignIn'
 
 export default function Orders() {
   useDbVersion()
@@ -17,6 +18,16 @@ export default function Orders() {
   const nav = useNavigate()
   const orders = repo.myOrders(myOrderIds)
   const [tab, setTab] = useState<'active' | 'past'>(() => (orders.some(isActive) ? 'active' : 'past'))
+
+  if (repo.mode === 'live' && repo.auth().isAnonymous)
+    return (
+      <>
+        <PageHeader title="Orders" />
+        <div className="container-app mt-4 max-w-md">
+          <EmailSignIn intro="Sign in with your email to see your orders." />
+        </div>
+      </>
+    )
 
   if (!orders.length)
     return (

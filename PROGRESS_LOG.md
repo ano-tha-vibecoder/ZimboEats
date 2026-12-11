@@ -37,3 +37,19 @@
 - `app/vercel.json`: SPA rewrites, long cache for hashed assets, no-cache for sw/index, CSP + security headers. Smoke-tested every route under the CSP in Chromium: no errors.
 - `docs/04-launch-checklist.md`: ordered list of what's left (test link vs real pilot).
 - Blocked: dev Supabase project was hibernated and DB logins failed; Vercel needs team access approved.
+
+## 2026-12-11 (later): email login for everyone + launch ops (checklist items 4, 6, 7, 8, 9)
+- **Email login for everyone.** Anonymous sessions are gone. People browse signed out and sign in with an emailed code at checkout (the cart is kept, and name and phone are prefilled from the account). The database refuses orders from anonymous accounts. There's also a cap of 6 orders per buyer per hour.
+- **Bot check:** Cloudflare Turnstile on sign-in (send and verify), active only when `VITE_TURNSTILE_SITE_KEY` is set.
+- **Crash reports:** Sentry, lazy-loaded and off without `VITE_SENTRY_DSN`. Every screen now has an error page; it reloads once when a new deploy has removed old JS chunks.
+- **Push alerts:**
+  - the `push_subscriptions` table and a `notifications` outbox
+  - a trigger on orders that queues alerts for cook, buyer, riders and admins
+  - pg_net calls the `send-push` Edge Function
+  - Web Push uses our own RFC 8291/8292 code on WebCrypto, checked against the reference `web-push`/`http_ece` library (`pnpm push:test`), and the function was run end-to-end in Deno against a mock backend
+  - a 5-minute "not accepted" admin alert and retries for failed sends, both via pg_cron
+- **Admin:** new Orders, Problems, Fees and People tabs. Admins can rescue stuck orders, settle payment disputes, suspend or reinstate buyers, cooks and riders, and answer complaints. Buyers report problems from the order page.
+- **Commission (D-03):** weekly statements (Mon–Sun, due the following Thursday), admin payment recording, and an automatic pause when the oldest unpaid week is more than 14 days late. Cooks can't un-pause themselves.
+- **Resend (item 9):** branded sign-in email template (`supabase/templates/sign-in-code.html`) and setup steps. It needs a verified domain, which is now a launch blocker.
+- **Tests:** DB tests 84/84 (18 new), push crypto 6/6, and a live-mode browser run against a mocked Supabase (16/16). Build and lint are clean.
+- Setup steps for the owner: `docs/05-service-setup.md`. The migration is not applied yet because the dev DB was still refusing logins.

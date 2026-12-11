@@ -41,7 +41,8 @@ const ADMIN = '33333333-3333-4333-8333-333333333333'
 const APPLICANT = '44444444-4444-4444-8444-444444444444'
 const COOK_KUDA = '00000000-0000-4000-8000-000000000002'
 const COOK_RUDO = '00000000-0000-4000-8000-000000000003'
-await db.exec(`insert into auth.users (id, is_anonymous) values ('${BUYER}', true), ('${BUYER2}', true), ('${ADMIN}', false), ('${APPLICANT}', false);
+const ANON_U = '99999999-9999-4999-8999-999999999999'
+await db.exec(`insert into auth.users (id, is_anonymous) values ('${BUYER}', false), ('${BUYER2}', false), ('${ADMIN}', false), ('${APPLICANT}', false), ('${ANON_U}', true);
                insert into public.admins (user_id, role) values ('${ADMIN}', 'SUPER');`)
 
 /** Run SQL as a role + user inside a transaction (like a PostgREST request). */
@@ -104,6 +105,8 @@ await test('anon sees approved cooks and menus', async () => {
 await test('anon cannot read cook private data', () => rejects(as(null, `select * from public.cook_private`), /permission denied/))
 await test('anon cannot read orders', () => rejects(as(null, `select * from public.orders`), /permission denied/))
 await test('anon cannot place orders', () => rejects(place(null, 'anon-key-123', kuda, [{ menu_item_id: bowl.id, qty: 1 }]), /permission denied/))
+await test('anonymous accounts (no email) cannot place orders', () =>
+  rejects(place(ANON_U, 'anon-key-456', kuda, [{ menu_item_id: bowl.id, qty: 1 }]), /Sign in with your email/))
 
 console.log('\nPlacing orders')
 let o1
@@ -271,11 +274,11 @@ const RIDER_U = '55555555-5555-4555-8555-555555555555'
 const RIDER2_U = '66666666-6666-4666-8666-666666666666'
 const BUYER3 = '77777777-7777-4777-8777-777777777777'
 const BUYER4 = '88888888-8888-4888-8888-888888888888'
-await db.exec(`insert into auth.users (id, is_anonymous) values ('${RIDER_U}', false), ('${RIDER2_U}', false), ('${BUYER3}', true), ('${BUYER4}', true)`)
+await db.exec(`insert into auth.users (id, is_anonymous) values ('${RIDER_U}', false), ('${RIDER2_U}', false), ('${BUYER3}', false), ('${BUYER4}', false)`)
 const applyRider = (uid, name) =>
   as(uid, `select * from public.apply_as_rider('cut', $1, $2, '078 222 3333', 'BICYCLE', true, 'C22000001', '078 222 3333', true)`, [name, name + ' Moyo']).then((r) => r[0])
 let rider, rider2, job
-await test('anonymous buyers cannot apply as riders', () => rejects(applyRider(BUYER3, 'Anon'), /sign in/))
+await test('anonymous accounts cannot apply as riders', () => rejects(applyRider(ANON_U, 'Anon'), /sign in/))
 await test('rider applies → PENDING; cannot go online or see jobs yet', async () => {
   rider = await applyRider(RIDER_U, 'Tapiwa')
   rider2 = await applyRider(RIDER2_U, 'Nyasha')
@@ -419,6 +422,156 @@ await test("cook cannot change another cook's photo", async () => {
 await test('storage folder check: only the owner of the kitchen folder', async () => {
   const ok = (uid, name) => as(uid, `select private.owns_cook_folder($1) ok`, [name]).then((r) => r[0].ok)
   eq(await Promise.all([ok(COOK_KUDA, `${kuda}/a.webp`), ok(COOK_RUDO, `${kuda}/a.webp`), ok(BUYER, `${kuda}/a.webp`), ok(COOK_KUDA, 'not-a-uuid/a.webp')]), [true, false, false, false])
+})
+
+console.log('\nLaunch ops: limits, admin tools, complaints')
+const B5 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const B6 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+await db.exec(`insert into auth.users (id, is_anonymous) values ('${B5}', false), ('${B6}', false)`)
+const one = [{ menu_item_id: bowl.id, qty: 1 }]
+const toOut = async (orderId) => {
+  await move(COOK_KUDA, orderId, 'ACCEPTED')
+  await move(COOK_KUDA, orderId, 'PREPARING')
+  return move(COOK_KUDA, orderId, 'OUT_FOR_DELIVERY')
+}
+await test('a buyer can place at most 6 orders an hour (even if they cancel them)', async () => {
+  for (let i = 0; i < 6; i++) {
+    const o = await place(B5, `key-hourly-${i}xx`, kuda, one)
+    await move(B5, o.id, 'CANCELLED')
+  }
+  await rejects(place(B5, 'key-hourly-7xx', kuda, one), /Too many orders/)
+})
+let c1
+await test('buyer reports a problem on their own order; one open report per order', async () => {
+  c1 = await place(B6, 'key-complain-1', kuda, one)
+  const row = (await as(B6, `select * from public.file_complaint($1, 'LATE', 'Food came an hour late')`, [c1.id]))[0]
+  eq(row.status, 'OPEN')
+  await rejects(as(B6, `select public.file_complaint($1, 'QUALITY', 'And it was cold')`, [c1.id]), /already reported/)
+})
+await test("nobody can report on someone else's order or write complaints directly", async () => {
+  await rejects(as(BUYER2, `select public.file_complaint($1, 'LATE', 'Not my order')`, [c1.id]), /Order not found/)
+  await rejects(as(B6, `insert into public.complaints (order_id, buyer_id, category, description) values ($1, $2, 'OTHER', 'direct insert')`, [c1.id, B6]), /permission denied/)
+  await rejects(as(B6, `update public.complaints set status = 'RESOLVED'`), /permission denied/)
+})
+await test('admin answers a complaint (reply required); the buyer sees it; it counts against the cook', async () => {
+  const id = (await db.query(`select id from public.complaints where order_id = $1`, [c1.id])).rows[0].id
+  await rejects(as(COOK_KUDA, `select public.admin_update_complaint($1, 'REJECTED', 'no')`, [id]), /Admins only/)
+  await rejects(as(ADMIN, `select public.admin_update_complaint($1, 'RESOLVED', '')`, [id]), /reply/)
+  await as(ADMIN, `select public.admin_update_complaint($1, 'RESOLVED', 'Sorry! Kuda has been warned.')`, [id])
+  const mine = await as(B6, `select status, admin_response from public.complaints`)
+  eq(mine, [{ status: 'RESOLVED', admin_response: 'Sorry! Kuda has been warned.' }])
+  const ov = await as(ADMIN, `select upheld_complaints from public.admin_commission_overview() where cook_id = $1`, [kuda])
+  eq(ov[0].upheld_complaints, 1)
+})
+await test('admin can close an order stuck on the way (reason required); the cook cannot cancel it', async () => {
+  await toOut(c1.id)
+  await rejects(move(COOK_KUDA, c1.id, 'CANCELLED', 'changed my mind'), /Can't move/)
+  await rejects(move(ADMIN, c1.id, 'CANCELLED'), /reason/)
+  eq((await move(ADMIN, c1.id, 'DELIVERY_FAILED', 'Cook could not find the buyer')).status, 'DELIVERY_FAILED')
+})
+await test('admin settles a disputed wallet payment; only admins can', async () => {
+  const w = await place(B6, 'key-dispute-1', kuda, one, { pay: 'ECOCASH_DIRECT' })
+  await move(COOK_KUDA, w.id, 'ACCEPTED')
+  await as(B6, `select public.submit_payment_reference($1, 'MP9999.0001')`, [w.id])
+  await as(COOK_KUDA, `select public.cook_confirm_payment($1, false)`, [w.id])
+  await rejects(as(COOK_KUDA, `select public.admin_resolve_payment($1, 'CONFIRMED', 'trust me')`, [w.id]), /Admins only/)
+  await rejects(as(ADMIN, `select public.admin_resolve_payment($1, 'CONFIRMED', '')`, [w.id]), /what you checked/)
+  eq((await as(ADMIN, `select * from public.admin_resolve_payment($1, 'CONFIRMED', 'Saw the EcoCash SMS')`, [w.id]))[0].payment_status, 'CONFIRMED')
+  eq((await db.query(`select count(*)::int n from public.payment_events where order_id = $1 and kind = 'ADMIN_RESOLVED'`, [w.id])).rows[0].n, 1)
+  await move(ADMIN, w.id, 'CANCELLED', 'test cleanup')
+})
+await test('admin suspends a buyer (reason required) → they cannot order; reinstating works', async () => {
+  await rejects(as(B6, `select public.admin_set_buyer_suspended($1, true, 'spam')`, [B5]), /Admins only/)
+  await as(ADMIN, `select public.admin_set_buyer_suspended($1, true, 'Fake orders')`, [B6])
+  await rejects(place(B6, 'key-susp-1xx', kuda, one), /suspended/)
+  await as(ADMIN, `select public.admin_set_buyer_suspended($1, false, 'Talked to them')`, [B6])
+  eq((await db.query(`select count(*)::int n from public.audit_log where action in ('buyer.suspend', 'buyer.reinstate')`)).rows[0].n, 2)
+})
+
+console.log('\nCommission statements')
+await test("cook reads their own statement; other cooks and buyers can't", async () => {
+  const st = (await as(COOK_KUDA, `select public.cook_commission_statement($1) s`, [kuda]))[0].s
+  const owed = (await db.query(`select coalesce(sum(commission_amount), 0)::text v from public.orders where cook_id = $1 and status = 'DELIVERED'`, [kuda])).rows[0].v
+  eq(Number(st.owed), Number(owed))
+  eq(Number(st.owed) > 0, true, 'kuda has delivered orders')
+  eq(st.weeks.length >= 1, true)
+  await rejects(as(COOK_RUDO, `select public.cook_commission_statement($1)`, [kuda]), /Not your kitchen/)
+  await rejects(as(B6, `select public.cook_commission_statement($1)`, [kuda]), /Not your kitchen/)
+  await rejects(as(COOK_KUDA, `select * from public.admin_commission_overview()`), /Admins only/)
+})
+await test('fees unpaid more than 14 days past due → kitchen paused, orders blocked, cook cannot un-pause', async () => {
+  await db.exec(`update public.orders set delivered_at = now() - interval '40 days' where cook_id = '${kuda}' and status = 'DELIVERED'`)
+  await db.exec(`select private.refresh_all_commission_holds()`)
+  const k = (await db.query(`select commission_hold, accepting_orders from public.cooks where id = $1`, [kuda])).rows[0]
+  eq(k, { commission_hold: true, accepting_orders: false })
+  const st = (await as(COOK_KUDA, `select public.cook_commission_statement($1) s`, [kuda]))[0].s
+  eq(st.on_hold, true)
+  eq(st.days_overdue > 14, true)
+  await rejects(as(COOK_KUDA, `update public.cooks set accepting_orders = true where id = $1`, [kuda]), /paused/)
+  await rejects(as(COOK_KUDA, `update public.cooks set commission_hold = false where id = $1`, [kuda]), /permission denied|can't change/)
+  await db.exec(`update public.cooks set accepting_orders = true where id = '${kuda}'`) // even if switched on somehow…
+  await rejects(place(B6, 'key-hold-1xxx', kuda, one), /not taking orders/)  // …ordering is still blocked
+})
+await test('admin records the payment (reference required) → balance cleared, pause lifted', async () => {
+  const bal = (await as(ADMIN, `select balance::text b from public.admin_commission_overview() where cook_id = $1`, [kuda]))[0].b
+  await rejects(as(COOK_KUDA, `select public.admin_record_commission_payment($1, $2, 'ECOCASH', 'MP1', null)`, [kuda, bal]), /Admins only/)
+  await rejects(as(ADMIN, `select public.admin_record_commission_payment($1, $2, 'ECOCASH', '', null)`, [kuda, bal]), /reference/)
+  const st = (await as(ADMIN, `select public.admin_record_commission_payment($1, $2, 'ECOCASH', 'MP2512.1234', 'weekly') s`, [kuda, bal]))[0].s
+  eq([Number(st.balance), st.on_hold, st.days_overdue], [0, false, 0])
+  eq((await as(COOK_KUDA, `select count(*)::int n from public.commission_payments`))[0].n, 1)
+  eq((await as(COOK_RUDO, `select count(*)::int n from public.commission_payments`))[0].n, 0)
+})
+
+console.log('\nPush notifications')
+const sub = (uid, n) => as(uid, `select public.save_push_subscription($1, $2, $3, 'test')`, [`https://push.example.com/${n}`, 'B'.repeat(87), 'a'.repeat(22)])
+const notes = async (uid) => (await db.query(`select title, url, tag from public.notifications where user_id = $1 order by id`, [uid])).rows
+await test('users register devices; nobody reads anyone else’s; the outbox is server-only', async () => {
+  await sub(B6, 'b6')
+  await sub(COOK_KUDA, 'kuda')
+  await sub(ADMIN, 'admin')
+  await sub(RIDER_U, 'rider')
+  eq((await as(BUYER2, `select count(*)::int n from public.push_subscriptions`))[0].n, 0)
+  eq((await as(B6, `select count(*)::int n from public.push_subscriptions`))[0].n, 1)
+  await rejects(as(B6, `select * from public.notifications`), /permission denied/)
+  await rejects(as(B6, `insert into public.push_subscriptions (user_id, endpoint, p256dh, auth) values ($1, 'https://x.example/1', $2, $3)`, [B6, 'B'.repeat(87), 'a'.repeat(22)]), /permission denied/)
+  await rejects(as(B6, `select public.save_push_subscription('http://insecure.example/1', $1, $2)`, ['B'.repeat(87), 'a'.repeat(22)]), /check constraint/)
+  await rejects(as(null, `select public.save_push_subscription('https://x.example/2', $1, $2)`, ['B'.repeat(87), 'a'.repeat(22)]), /permission denied/)
+})
+let pn
+await test('new order → the cook is alerted (not the buyer who placed it)', async () => {
+  pn = await place(B6, 'key-push-0001', kuda, one)
+  eq((await notes(COOK_KUDA)).map((n) => n.title), [`New order ${pn.code}`])
+  eq((await notes(B6)).length, 0)
+})
+await test('a failed order leaves no alert behind', async () => {
+  await rejects(place(B6, 'key-push-0002', kuda, [{ menu_item_id: muffin.id, qty: 1 }]), /no longer available/)
+  eq((await notes(COOK_KUDA)).length, 1)
+})
+await test('cook accepts → buyer alerted; on the way → buyer alerted; cook never alerted for their own taps', async () => {
+  await toOut(pn.id)
+  eq((await notes(B6)).map((n) => n.title), ['Chef Kuda (Yr 3 Hospitality) accepted your order', 'Your food is on the way'])
+  eq((await notes(COOK_KUDA)).length, 1)
+  eq((await notes(B6))[0].url, `/order/${pn.id}`)
+})
+await test('job posted to riders → online riders on the campus are alerted', async () => {
+  const j = await place(B6, 'key-push-0003', kuda, one)
+  await move(COOK_KUDA, j.id, 'ACCEPTED')
+  await as(COOK_KUDA, `select public.set_courier($1, true)`, [j.id])
+  eq((await notes(RIDER_U)).some((n) => n.tag === `job-${j.id}`), true)
+  await move(ADMIN, j.id, 'CANCELLED', 'test cleanup')
+})
+await test('moving a device to another account moves its alerts too', async () => {
+  await sub(BUYER2, 'b6')
+  eq((await as(B6, `select count(*)::int n from public.push_subscriptions`))[0].n, 0)
+  eq((await as(BUYER2, `select count(*)::int n from public.push_subscriptions`))[0].n, 1)
+})
+await test('order not accepted for 5 min → every admin alerted, once', async () => {
+  const B7 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  await db.exec(`insert into auth.users (id) values ('${B7}')`)
+  const stale = await place(B7, 'key-stale-0001', kuda, one)
+  await db.exec(`update public.orders set created_at = now() - interval '6 minutes' where id = '${stale.id}'`)
+  await db.exec(`select private.escalate_stale_orders(); select private.escalate_stale_orders();`)
+  eq((await notes(ADMIN)).filter((n) => n.tag === `stale-${stale.id}`).length, 1)
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

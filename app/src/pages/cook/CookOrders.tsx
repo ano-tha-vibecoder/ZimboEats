@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router'
 import { repo, RepoError, useDbVersion } from '../../data/repo'
 import type { Order } from '../../data/types'
 import { useSession } from '../../store/session'
@@ -10,6 +11,7 @@ import { armSharing } from '../../lib/liveLocation'
 import { Badge, Button, EmptyState, Sheet } from '../../components/ui'
 import { FoodImage } from '../../components/FoodArt'
 import { Icon } from '../../components/Icon'
+import { PushPrompt } from '../../components/PushPrompt'
 import { cookPhoto } from '../../lib/photos'
 import { splitPin } from '../../lib/location'
 
@@ -87,7 +89,8 @@ export default function CookOrders() {
           <p className="text-xl font-extrabold tracking-tight">{cook.displayName}</p>
         </div>
         <button
-          onClick={() => repo.setAcceptingOrders(cook.id, !cook.acceptingOrders)}
+          disabled={cook.commissionHold && !cook.acceptingOrders}
+          onClick={() => repo.setAcceptingOrders(cook.id, !cook.acceptingOrders).catch(() => {})}
           className={`mt-4 flex w-full items-center justify-between rounded-2xl px-4 py-3.5 font-bold transition ${cook.acceptingOrders ? 'bg-brand-600 shadow-brand' : 'bg-white/10'}`}
           role="switch"
           aria-checked={cook.acceptingOrders}
@@ -104,6 +107,25 @@ export default function CookOrders() {
           Hours {cook.servesFrom}–{cook.servesUntil}. Buyers see you as open only inside your hours.
         </p>
       </header>
+
+      {(cook.commissionHold || repo.mode === 'live') && (
+        <div className="space-y-3 p-3 sm:px-6 lg:px-8">
+          {cook.commissionHold && (
+            <Link to="/cook/earnings" className="flex items-start gap-3 rounded-2xl bg-red-50 p-4 text-sm ring-1 ring-red-200">
+              <Icon name="Danger" set="bold" size={22} className="shrink-0 text-red-600" />
+              <span>
+                <b>Your kitchen is paused.</b> The Zimbo Eats fee is more than 14 days overdue. Pay it and we'll switch you back on the same day.{' '}
+                <span className="font-bold text-red-700 underline">See what you owe</span>
+              </span>
+            </Link>
+          )}
+          <PushPrompt
+            compact
+            title="Hear new orders with the app closed"
+            body="Turn on alerts so you don't miss orders when your screen is off or you're in another app."
+          />
+        </div>
+      )}
 
       <div className="sticky top-0 z-10 grid grid-cols-3 border-b border-black/5 bg-white/90 text-sm font-bold backdrop-blur-xl lg:mx-8 lg:mt-4 lg:rounded-2xl lg:border-0 lg:shadow-soft">
         {(

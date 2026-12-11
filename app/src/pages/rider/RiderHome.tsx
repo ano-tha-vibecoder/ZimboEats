@@ -8,6 +8,7 @@ import { armSharing } from '../../lib/liveLocation'
 import { splitPin } from '../../lib/location'
 import { CourierLivePanel } from '../../components/LiveTracking'
 import { Badge, Button, EmptyState, Sheet } from '../../components/ui'
+import { PushPrompt } from '../../components/PushPrompt'
 import { Icon } from '../../components/Icon'
 
 const vehicleLabel = { FOOT: 'On foot', BICYCLE: 'Bicycle', MOTORBIKE: 'Motorbike' } as const
@@ -89,6 +90,11 @@ export default function RiderHome() {
         </button>
         <p className="mt-1 text-xs text-stone-400">You keep the whole drop-off fee. The buyer pays it to you directly.</p>
       </header>
+      {repo.mode === 'live' && (
+        <div className="p-3 sm:px-6 lg:px-8">
+          <PushPrompt compact title="Hear about new jobs" body="Get an alert when a cook near you needs a rider, even with the app closed. (Only while you're online.)" />
+        </div>
+      )}
 
       {err && <p className="mx-3 mt-3 rounded-2xl bg-red-50 p-3 text-sm font-semibold text-red-800 sm:mx-6 lg:mx-8">{err}</p>}
 

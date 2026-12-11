@@ -1,4 +1,5 @@
-import { repo, useDbVersion } from '../../data/repo'
+import { useEffect, useState } from 'react'
+import { repo, useDbVersion, type CommissionStatement } from '../../data/repo'
 import { useActiveCook } from './useActiveCook'
 import { fromCents, money, toCents } from '../../lib/format'
 import { CookSwitcher } from './CookOrders'
@@ -48,12 +49,109 @@ export default function CookEarnings() {
           </div>
         </dl>
       </section>
-      <section className="mx-3 rounded-3xl bg-amber-50 p-5 text-sm ring-1 ring-amber-200 sm:mx-6 lg:mx-8 lg:max-w-2xl">
-        <p className="font-semibold">Owed to Zimbo Eats: {money(owed)}</p>
-        <p className="mt-1 text-stone-700">
-          Buyers pay you directly (cash or wallet), so you settle the fee with Zimbo Eats weekly.
+      {repo.mode === 'live' ? (
+        <Statement cookId={cook.id} version={delivered.length} />
+      ) : (
+        <section className="mx-3 rounded-3xl bg-amber-50 p-5 text-sm ring-1 ring-amber-200 sm:mx-6 lg:mx-8 lg:max-w-2xl">
+          <p className="font-semibold">Owed to Zimbo Eats: {money(owed)}</p>
+          <p className="mt-1 text-stone-700">Buyers pay you directly (cash or wallet), so you settle the fee with Zimbo Eats weekly.</p>
+        </section>
+      )}
+    </div>
+  )
+}
+
+// Statement dates are calendar dates (YYYY-MM-DD, campus time). Handle them in UTC so no timezone shifts a day.
+const day = (ymd: string) => new Date(ymd + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })
+const addDays = (ymd: string, n: number) => {
+  const d = new Date(ymd + 'T00:00:00Z')
+  d.setUTCDate(d.getUTCDate() + n)
+  return d.toISOString().slice(0, 10)
+}
+
+/** Weekly statement (D-03): weeks run Mon–Sun, each week's fee is due the following Thursday. */
+function Statement({ cookId, version }: { cookId: string; version: number }) {
+  const [st, setSt] = useState<CommissionStatement | null>(null)
+  const [err, setErr] = useState(false)
+  useEffect(() => {
+    repo.commissionStatement(cookId).then(setSt, () => setErr(true))
+  }, [cookId, version])
+  if (err) return <p className="mx-3 text-sm text-red-700 sm:mx-6 lg:mx-8">Couldn't load your statement. Check your connection.</p>
+  if (!st) return null
+  const overdue = st.daysOverdue > 0
+  return (
+    <div className="mx-3 space-y-3 pb-8 sm:mx-6 lg:mx-8 lg:max-w-2xl">
+      <section className={`rounded-3xl p-5 text-sm ring-1 ${st.onHold ? 'bg-red-50 ring-red-200' : overdue ? 'bg-amber-50 ring-amber-200' : 'bg-white ring-black/5'}`}>
+        <p className="text-stone-600">Zimbo Eats fee due now</p>
+        <p className="text-3xl font-extrabold tracking-tight">{money(st.dueNow)}</p>
+        {st.dueDate && st.dueNow > 0 && (
+          <p className="mt-1 font-semibold">
+            {overdue ? `${st.daysOverdue} day${st.daysOverdue === 1 ? '' : 's'} overdue (was due ${day(st.dueDate)})` : `Due ${day(st.dueDate)}`}
+          </p>
+        )}
+        {st.balance > st.dueNow && <p className="mt-1 text-stone-600">Plus {money(st.balance - st.dueNow)} from this week so far (due next Thursday).</p>}
+        {st.onHold ? (
+          <p className="mt-2 font-semibold text-red-700">Your kitchen is paused because the fee is more than {st.graceDays} days overdue. Pay now and we'll switch you back on.</p>
+        ) : (
+          overdue && <p className="mt-2 text-stone-700">Your kitchen pauses automatically if it gets more than {st.graceDays} days overdue.</p>
+        )}
+        <p className="mt-3 rounded-2xl bg-white/70 p-3 ring-1 ring-black/5">
+          <b>How to pay:</b> {st.payTo ?? 'Ask Zimbo Eats support for the payment number.'} Use your kitchen name as the reference. We record it within a day.
         </p>
       </section>
+
+      <section className="rounded-3xl bg-white p-5 text-sm shadow-soft ring-1 ring-black/5">
+        <p className="mb-2 font-extrabold">Weekly statements</p>
+        {st.weeks.length === 0 ? (
+          <p className="text-muted">No completed orders yet.</p>
+        ) : (
+          <table className="w-full text-left tabular-nums">
+            <thead className="text-xs text-muted">
+              <tr>
+                <th className="py-1 font-semibold">Week</th>
+                <th className="py-1 text-right font-semibold">Orders</th>
+                <th className="py-1 text-right font-semibold">Food</th>
+                <th className="py-1 text-right font-semibold">Fee</th>
+              </tr>
+            </thead>
+            <tbody>
+              {st.weeks.map((w) => (
+                <tr key={w.weekStart} className="border-t border-stone-100">
+                  <td className="py-1.5">
+                    {day(w.weekStart)} – {day(addDays(w.weekStart, 6))}
+                  </td>
+                  <td className="py-1.5 text-right">{w.orders}</td>
+                  <td className="py-1.5 text-right">{money(w.food)}</td>
+                  <td className="py-1.5 text-right font-bold">{money(w.commission)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <p className="mt-3 flex justify-between border-t border-stone-100 pt-2">
+          <span>Total fees · paid so far</span>
+          <span className="font-bold">
+            {money(st.owed)} · {money(st.paid)}
+          </span>
+        </p>
+      </section>
+
+      {st.payments.length > 0 && (
+        <section className="rounded-3xl bg-white p-5 text-sm shadow-soft ring-1 ring-black/5">
+          <p className="mb-2 font-extrabold">Payments received</p>
+          <ul className="space-y-1">
+            {st.payments.map((p, i) => (
+              <li key={i} className="flex justify-between">
+                <span>
+                  {new Date(p.receivedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} · {p.method === 'WAIVER' ? 'Waived' : p.method}
+                  {p.reference ? ` · ${p.reference}` : ''}
+                </span>
+                <span className="font-bold">{money(p.amount)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   )
 }

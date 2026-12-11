@@ -1,13 +1,23 @@
 /**
  * LIVE REPOSITORY (Supabase).
- * - Buyers get a silent anonymous account (orders stay tied to this phone; RLS scopes everything).
- * - Cooks/admins sign in with an email code.
+ * - Anyone can browse without an account. Everyone (buyers, cooks, riders, admins) signs in with an
+ *   emailed code before ordering or selling; orders follow the account across phones.
  * - Reads come from an in-memory cache, refreshed on start, on auth change and on realtime events.
  * - Every write goes through a Postgres RPC or an RLS-guarded column update. No business rule lives only here.
  */
 import { createClient, type PostgrestError } from '@supabase/supabase-js'
 import type { Campus, CheckoutInput, Cook, DropSpot, LivePoint, LocationParty, MenuItem, Order, OrderStatus, Rider, RiderJob, StatusEvent } from './types'
-import { RepoError, type AuthInfo, type PendingCook, type PendingRider, type Repo } from './repoTypes'
+import {
+  RepoError,
+  type AdminRider,
+  type AuthInfo,
+  type CommissionRow,
+  type CommissionStatement,
+  type Complaint,
+  type PendingCook,
+  type PendingRider,
+  type Repo,
+} from './repoTypes'
 import { isWithinHours } from '../lib/format'
 
 const url = import.meta.env.VITE_SUPABASE_URL as string
@@ -64,6 +74,7 @@ function toCook(r: any, opts: any[]): Cook {
     tags: r.tags,
     commissionRate: Number(r.commission_rate),
     coverUrl: photoUrl(r.cover_path),
+    commissionHold: r.commission_hold ?? false,
   }
 }
 
@@ -84,6 +95,7 @@ function toOrder(r: any): Order {
   const events: any[] = [...(r.order_events ?? [])].sort((a, b) => a.id - b.id)
   return {
     id: r.id,
+    buyerId: r.buyer_id,
     code: r.code,
     idempotencyKey: r.idempotency_key,
     campusId: r.campus_id,
@@ -140,6 +152,43 @@ const toPoint = (r: any): LivePoint => ({
   speed: r.speed_mps,
   at: r.updated_at,
 })
+
+function toComplaint(r: any): Complaint {
+  const o = Array.isArray(r.orders) ? r.orders[0] : r.orders
+  return {
+    id: r.id,
+    orderId: r.order_id,
+    orderCode: o?.code,
+    cookId: o?.cook_id,
+    cookName: o?.cook_name,
+    buyerName: o?.buyer_name,
+    buyerPhone: o?.buyer_phone,
+    category: r.category,
+    description: r.description,
+    status: r.status,
+    adminResponse: r.admin_response,
+    createdAt: r.created_at,
+    resolvedAt: r.resolved_at,
+  }
+}
+
+function toStatement(d: any): CommissionStatement {
+  return {
+    owed: Number(d.owed),
+    paid: Number(d.paid),
+    balance: Number(d.balance),
+    dueNow: Number(d.due_now),
+    oldestUnpaidWeek: d.oldest_unpaid_week,
+    dueDate: d.due_date,
+    daysOverdue: d.days_overdue ?? 0,
+    graceDays: d.grace_days ?? 14,
+    onHold: !!d.on_hold,
+    payTo: d.pay_to ?? null,
+    weeks: (d.weeks ?? []).map((w: any) => ({ weekStart: w.week_start, orders: w.orders, food: Number(w.food), commission: Number(w.commission) })),
+    payments: (d.payments ?? []).map((p: any) => ({ amount: Number(p.amount), method: p.method, reference: p.reference, receivedAt: p.received_at })),
+  }
+}
+
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 function fail(e: PostgrestError | Error | null): never {
@@ -157,6 +206,7 @@ let ownedCookId: string | undefined
 let myRiderRow: Rider | undefined
 let myBuyerOrderIds = new Set<string>()
 let authInfo: AuthInfo = { userId: null, email: null, isAnonymous: true, isAdmin: false, error: null }
+let myProfile: { fullName: string | null; phone: string | null } | null = null
 let ver = 0
 const listeners = new Set<() => void>()
 const bump = () => {
@@ -164,17 +214,11 @@ const bump = () => {
   listeners.forEach((l) => l())
 }
 
-async function ensureSession() {
-  const { data } = await supabase.auth.getSession()
-  if (data.session) return
-  const { error } = await supabase.auth.signInAnonymously()
-  if (error) authInfo = { ...authInfo, error: `Couldn't start a session: ${error.message}. (Is "anonymous sign-ins" enabled in Supabase Auth settings?)` }
-}
-
 async function loadAll() {
   const { data: u } = await supabase.auth.getUser()
   const user = u.user
-  const [c, s, k, o, m, ord, adm, rid] = await Promise.all([
+  const signedIn = !!user && !user.is_anonymous
+  const [c, s, k, o, m, ord, adm, rid, prof] = await Promise.all([
     supabase.from('campuses').select('*').order('is_live', { ascending: false }).order('short_name'),
     supabase.from('drop_spots').select('*').order('sort'),
     supabase.from('cooks').select('*'),
@@ -182,9 +226,14 @@ async function loadAll() {
     supabase.from('menu_items').select('*').order('sort'),
     user ? supabase.from('orders').select('*, order_items(*), order_events(*)').order('created_at', { ascending: false }).limit(200) : Promise.resolve({ data: [], error: null }),
     user ? supabase.from('admins').select('user_id').eq('user_id', user.id) : Promise.resolve({ data: [], error: null }),
-    user && !user.is_anonymous ? supabase.from('riders').select('*').eq('owner_id', user.id) : Promise.resolve({ data: [], error: null }),
+    signedIn ? supabase.from('riders').select('*').eq('owner_id', user.id) : Promise.resolve({ data: [], error: null }),
+    signedIn ? supabase.from('profiles').select('full_name, phone').eq('id', user.id) : Promise.resolve({ data: [], error: null }),
   ])
-  for (const r of [c, s, k, o, m, ord, adm, rid]) if (r.error) console.error('[zimbo] load failed', r.error)
+  for (const r of [c, s, k, o, m, ord, adm, rid, prof]) if (r.error) console.error('[zimbo] load failed', r.error)
+  const p = (prof.data ?? [])[0] as { full_name: string | null; phone: string | null } | undefined
+  myProfile = p ? { fullName: p.full_name, phone: p.phone } : null
+  if (c.error) authInfo = { ...authInfo, error: "Can't reach Zimbo Eats right now. Check your connection." }
+  else if (authInfo.error?.startsWith("Can't reach")) authInfo = { ...authInfo, error: null }
 
   campuses = (c.data ?? []).map((r) => ({ id: r.id, shortName: r.short_name, name: r.name, town: r.town, isLive: r.is_live }))
   spots = (s.data ?? []).map((r) => ({ id: r.id, campusId: r.campus_id, name: r.name, kind: r.kind, lat: r.lat ?? null, lng: r.lng ?? null }))
@@ -192,12 +241,12 @@ async function loadAll() {
   menu = (m.data ?? []).map(toItem)
   orders = (ord.data ?? []).map(toOrder)
   myRiderRow = (rid.data ?? []).map(toRider)[0]
-  ownedCookId = user && !user.is_anonymous ? (k.data ?? []).find((r) => r.owner_id === user.id)?.id : undefined
+  ownedCookId = signedIn ? (k.data ?? []).find((r) => r.owner_id === user.id)?.id : undefined
   myBuyerOrderIds = new Set((ord.data ?? []).filter((r) => r.buyer_id === user?.id).map((r) => r.id as string))
   authInfo = {
     userId: user?.id ?? null,
     email: user?.email ?? null,
-    isAnonymous: user?.is_anonymous ?? true,
+    isAnonymous: !signedIn,
     isAdmin: (adm.data ?? []).length > 0,
     error: authInfo.error,
   }
@@ -211,7 +260,6 @@ const scheduleReload = () => {
 }
 
 const ready = (async () => {
-  await ensureSession()
   await loadAll()
   supabase
     .channel('zimbo-live')
@@ -255,7 +303,7 @@ export const supabaseRepo: Repo = {
   myOrders: () => orders.filter((o) => myBuyerOrderIds.has(o.id)),
   ordersForCook: (cookId) => orders.filter((o) => o.cookId === cookId),
   myCook: () => (ownedCookId ? cooks.find((c) => c.id === ownedCookId) : undefined),
-  isOpenNow: (c) => c.status === 'APPROVED' && c.acceptingOrders && isWithinHours(c.servesFrom, c.servesUntil),
+  isOpenNow: (c) => c.status === 'APPROVED' && c.acceptingOrders && !c.commissionHold && isWithinHours(c.servesFrom, c.servesUntil),
   rating: (c) => (c.ratingCount ? c.ratingSum / c.ratingCount : null),
 
   async placeOrder(i: CheckoutInput) {
@@ -321,19 +369,99 @@ export const supabaseRepo: Repo = {
     if (error) fail(error)
   },
 
-  async sendEmailCode(email) {
-    const { error } = await supabase.auth.signInWithOtp({ email, options: { shouldCreateUser: true, emailRedirectTo: `${location.origin}/cook` } })
+  profile: () => myProfile,
+  async sendEmailCode(email, captchaToken) {
+    const { error } = await supabase.auth.signInWithOtp({
+      email,
+      // The link in the email brings them back to the page they signed in from (e.g. checkout).
+      options: { shouldCreateUser: true, emailRedirectTo: `${location.origin}${location.pathname}`, captchaToken },
+    })
     if (error) fail(error)
   },
-  async verifyEmailCode(email, code) {
-    const { error } = await supabase.auth.verifyOtp({ email, token: code.trim(), type: 'email' })
+  async verifyEmailCode(email, code, captchaToken) {
+    const { error } = await supabase.auth.verifyOtp({ email, token: code.replace(/\s/g, ''), type: 'email', options: { captchaToken } })
     if (error) fail(error)
     await loadAll()
   },
   async signOut() {
     await supabase.auth.signOut()
-    await ensureSession()
     await loadAll()
+  },
+
+  async savePushSubscription(sub) {
+    const { error } = await supabase.rpc('save_push_subscription', { p_endpoint: sub.endpoint, p_p256dh: sub.p256dh, p_auth: sub.auth, p_user_agent: navigator.userAgent })
+    if (error) fail(error)
+  },
+  async deletePushSubscription(endpoint) {
+    await supabase.rpc('delete_push_subscription', { p_endpoint: endpoint })
+  },
+
+  async fileComplaint(orderId, category, description) {
+    const { error } = await supabase.rpc('file_complaint', { p_order_id: orderId, p_category: category, p_description: description })
+    if (error) fail(error)
+  },
+  async myComplaints(orderId) {
+    const { data, error } = await supabase.from('complaints').select('*').eq('order_id', orderId).order('created_at', { ascending: false })
+    if (error) fail(error)
+    return (data ?? []).map(toComplaint)
+  },
+  async commissionStatement(cookId) {
+    const { data, error } = await supabase.rpc('cook_commission_statement', { p_cook_id: cookId })
+    if (error) fail(error)
+    return toStatement(data)
+  },
+
+  allOrders: () => orders,
+  allCooks: () => cooks,
+  async adminRiders(): Promise<AdminRider[]> {
+    const { data, error } = await supabase.from('riders').select('*, rider_private(legal_name, phone)').neq('status', 'PENDING_APPROVAL').order('display_name')
+    if (error) fail(error)
+    return (data ?? []).map((r) => {
+      const p = Array.isArray(r.rider_private) ? r.rider_private[0] : r.rider_private
+      return { rider: toRider(r), legalName: p?.legal_name ?? '', phone: p?.phone ?? '' }
+    })
+  },
+  async adminComplaints() {
+    const { data, error } = await supabase
+      .from('complaints')
+      .select('*, orders(code, cook_id, cook_name, buyer_name, buyer_phone)')
+      .order('created_at', { ascending: false })
+      .limit(200)
+    if (error) fail(error)
+    return (data ?? []).map(toComplaint)
+  },
+  async updateComplaint(id, status, response) {
+    const { error } = await supabase.rpc('admin_update_complaint', { p_id: id, p_status: status, p_response: response })
+    if (error) fail(error)
+  },
+  async commissionOverview(): Promise<CommissionRow[]> {
+    const { data, error } = await supabase.rpc('admin_commission_overview')
+    if (error) fail(error)
+    return ((data ?? []) as any[]).map((r) => ({ // eslint-disable-line @typescript-eslint/no-explicit-any
+      cookId: r.cook_id,
+      displayName: r.display_name,
+      campusId: r.campus_id,
+      status: r.status,
+      owed: Number(r.owed),
+      paid: Number(r.paid),
+      balance: Number(r.balance),
+      dueNow: Number(r.due_now),
+      daysOverdue: r.days_overdue,
+      onHold: r.on_hold,
+      upheldComplaints: r.upheld_complaints,
+    }))
+  },
+  async recordCommissionPayment(cookId, amount, method, reference, note) {
+    await rpc('admin_record_commission_payment', { p_cook_id: cookId, p_amount: amount, p_method: method, p_reference: reference, p_note: note })
+  },
+  async refreshCommissionHolds() {
+    return (await rpc('admin_refresh_commission_holds', {})) as number
+  },
+  async resolvePayment(orderId, outcome, note) {
+    await rpc('admin_resolve_payment', { p_order_id: orderId, p_outcome: outcome, p_note: note })
+  },
+  async setBuyerSuspended(userId, suspended, note) {
+    await rpc('admin_set_buyer_suspended', { p_user_id: userId, p_suspended: suspended, p_note: note })
   },
   async applyAsCook(a) {
     await rpc('apply_as_cook', {

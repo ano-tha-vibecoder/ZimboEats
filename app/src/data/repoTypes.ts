@@ -56,9 +56,69 @@ export interface TrackingLink {
 export interface AuthInfo {
   userId: string | null
   email: string | null
+  /** True until the person signs in with their email (live mode). Browsing works without an account. */
   isAnonymous: boolean
   isAdmin: boolean
-  error: string | null // e.g. anonymous sign-ins disabled in the Supabase dashboard
+  error: string | null
+}
+
+export type ComplaintCategory = 'WRONG_ITEM' | 'LATE' | 'NOT_DELIVERED' | 'QUALITY' | 'PAYMENT' | 'OTHER'
+export type ComplaintStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'REJECTED'
+export interface Complaint {
+  id: string
+  orderId: string
+  orderCode?: string
+  cookId?: string
+  cookName?: string
+  buyerName?: string
+  buyerPhone?: string
+  category: ComplaintCategory
+  description: string
+  status: ComplaintStatus
+  adminResponse: string | null
+  createdAt: string
+  resolvedAt: string | null
+}
+
+export interface CommissionWeek {
+  weekStart: string // Monday, YYYY-MM-DD
+  orders: number
+  food: number
+  commission: number
+}
+export interface CommissionStatement {
+  owed: number // all-time fees on delivered orders
+  paid: number
+  balance: number // owed - paid (includes the week in progress)
+  dueNow: number // unpaid fees for weeks that have ended
+  oldestUnpaidWeek: string | null
+  dueDate: string | null // Thursday after the oldest unpaid week
+  daysOverdue: number
+  graceDays: number
+  onHold: boolean
+  payTo: string | null // how to pay Zimbo Eats (platform setting)
+  weeks: CommissionWeek[]
+  payments: { amount: number; method: string; reference: string | null; receivedAt: string }[]
+}
+export interface CommissionRow {
+  cookId: string
+  displayName: string
+  campusId: string
+  status: Cook['status']
+  owed: number
+  paid: number
+  balance: number
+  dueNow: number
+  daysOverdue: number
+  onHold: boolean
+  upheldComplaints: number
+}
+export type CommissionMethod = 'ECOCASH' | 'INNBUCKS' | 'CASH' | 'BANK' | 'WAIVER'
+
+export interface AdminRider {
+  rider: Rider
+  legalName: string
+  phone: string
 }
 
 /**
@@ -102,10 +162,35 @@ export interface Repo {
   setCoverPhoto(cookId: string, photo: Blob | null): Promise<void>
   joinWaitlist(campusId: string): Promise<void>
 
-  // accounts (live mode)
-  sendEmailCode(email: string): Promise<void>
-  verifyEmailCode(email: string, code: string): Promise<void>
+  // accounts (live mode): everyone signs in with an emailed code
+  /** Name + phone saved from the buyer's last order (live mode), to prefill checkout on a new phone. */
+  profile(): { fullName: string | null; phone: string | null } | null
+  sendEmailCode(email: string, captchaToken?: string): Promise<void>
+  verifyEmailCode(email: string, code: string, captchaToken?: string): Promise<void>
   signOut(): Promise<void>
+
+  // push notifications (live mode)
+  savePushSubscription(sub: { endpoint: string; p256dh: string; auth: string }): Promise<void>
+  deletePushSubscription(endpoint: string): Promise<void>
+
+  // problems with an order
+  fileComplaint(orderId: string, category: ComplaintCategory, description: string): Promise<void>
+  myComplaints(orderId: string): Promise<Complaint[]>
+
+  // Zimbo Eats fee (commission) statement for a kitchen (owner or admin)
+  commissionStatement(cookId: string): Promise<CommissionStatement>
+
+  // admin (live mode; every action is checked and audit-logged server-side)
+  allOrders(): Order[]
+  allCooks(): Cook[]
+  adminRiders(): Promise<AdminRider[]>
+  adminComplaints(): Promise<Complaint[]>
+  updateComplaint(id: string, status: ComplaintStatus, response: string): Promise<void>
+  commissionOverview(): Promise<CommissionRow[]>
+  recordCommissionPayment(cookId: string, amount: number, method: CommissionMethod, reference: string, note: string): Promise<void>
+  refreshCommissionHolds(): Promise<number>
+  resolvePayment(orderId: string, outcome: 'CONFIRMED' | 'VOID', note: string): Promise<void>
+  setBuyerSuspended(userId: string, suspended: boolean, note: string): Promise<void>
   applyAsCook(a: CookApplication): Promise<void>
   pendingCooks(): Promise<PendingCook[]>
   reviewCook(cookId: string, status: 'APPROVED' | 'REJECTED' | 'SUSPENDED', note: string, verified: boolean): Promise<void>

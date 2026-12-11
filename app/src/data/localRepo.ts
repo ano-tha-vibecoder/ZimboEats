@@ -299,9 +299,25 @@ export const localRepo: Repo = {
     /* demo: remembered in the session store only */
   },
 
+  profile: () => null,
   sendEmailCode: demoOnly,
   verifyEmailCode: demoOnly,
   signOut: async () => {},
+  savePushSubscription: demoOnly,
+  deletePushSubscription: async () => {},
+  fileComplaint: demoOnly,
+  myComplaints: async () => [],
+  commissionStatement: demoOnly,
+  allOrders: () => db.orders,
+  allCooks: () => db.cooks,
+  adminRiders: async () => [],
+  adminComplaints: async () => [],
+  updateComplaint: demoOnly,
+  commissionOverview: async () => [],
+  recordCommissionPayment: demoOnly,
+  refreshCommissionHolds: async () => 0,
+  resolvePayment: demoOnly,
+  setBuyerSuspended: demoOnly,
   async applyAsCook(a) {
     const apps = JSON.parse(localStorage.getItem('ze.applications') ?? '[]')
     apps.push({ ...a, submittedAt: new Date().toISOString(), status: 'PENDING_APPROVAL' })

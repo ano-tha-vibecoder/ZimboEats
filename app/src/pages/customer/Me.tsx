@@ -6,20 +6,25 @@ import { useSession } from '../../store/session'
 import { prettyPhone, normaliseZwPhone } from '../../lib/format'
 import { Icon, type IconName } from '../../components/Icon'
 import { Badge, PageHeader, Sheet } from '../../components/ui'
+import { EmailSignIn } from '../../components/EmailSignIn'
+import { PushPrompt } from '../../components/PushPrompt'
 
 export default function Me() {
   useDbVersion()
   const s = useSession()
   const [credits, setCredits] = useState(false)
   const campus = repo.campuses().find((c) => c.id === s.campusId)
-  const phone = normaliseZwPhone(s.buyerPhone)
+  const phone = normaliseZwPhone(s.buyerPhone || repo.profile()?.phone || '')
   const auth = repo.auth()
   const myCook = repo.myCook()
   const myRider = repo.mode === 'live' ? repo.myRider() : undefined
-  const initials = (s.buyerName || 'Guest').split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase()
+  const profile = repo.profile()
+  const displayName = s.buyerName || profile?.fullName || ''
+  const orderCount = repo.mode === 'live' ? repo.myOrders([]).length : s.myOrderIds.length
+  const initials = (displayName || 'Guest').split(' ').map((w) => w[0]).slice(0, 2).join('').toUpperCase()
 
   const rows: { to: string; label: string; value?: string; icon: IconName; tint: string }[] = [
-    { to: '/orders', label: 'My orders', value: s.myOrderIds.length ? String(s.myOrderIds.length) : '', icon: 'Paper', tint: 'bg-brand-50 text-brand-700' },
+    { to: '/orders', label: 'My orders', value: orderCount ? String(orderCount) : '', icon: 'Paper', tint: 'bg-brand-50 text-brand-700' },
     { to: '/welcome', label: 'Campus', value: campus?.shortName ?? 'Choose', icon: 'Location', tint: 'bg-ember-50 text-ember-600' },
     myCook
       ? { to: '/cook', label: `My kitchen: ${myCook.displayName}`, value: myCook.status === 'APPROVED' ? '' : 'pending', icon: 'Work', tint: 'bg-sky-50 text-sky-700' }
@@ -41,12 +46,12 @@ export default function Me() {
           <div className="relative flex items-center gap-4">
             <span className="grid size-16 place-items-center rounded-2xl bg-white text-xl font-extrabold text-brand-700 shadow-lift">{initials}</span>
             <div className="min-w-0">
-              <p className="truncate text-xl font-extrabold">{s.buyerName || 'Hi there'}</p>
+              <p className="truncate text-xl font-extrabold">{displayName || 'Hi there'}</p>
               <p className="text-sm text-white/75">{phone ? prettyPhone(phone) : 'Your details are saved when you place your first order.'}</p>
               {repo.mode === 'live' && (
                 <p className="mt-1 text-xs text-white/70">
                   {auth.isAnonymous ? (
-                    <>Ordering as a guest on this phone.</>
+                    <>Not signed in.</>
                   ) : (
                     <>
                       Signed in as {auth.email} {auth.isAdmin && <Badge tone="white">Admin</Badge>}
@@ -57,6 +62,17 @@ export default function Me() {
             </div>
           </div>
         </section>
+
+        {repo.mode === 'live' && auth.isAnonymous && (
+          <div className="mt-4">
+            <EmailSignIn intro="Sign in with your email to order, see your orders on any phone, and get alerts." />
+          </div>
+        )}
+        {repo.mode === 'live' && !auth.isAnonymous && (
+          <div className="mt-4">
+            <PushPrompt title="Get order alerts" body="Know the moment your food is accepted, on the way, or delivered, even with the app closed." />
+          </div>
+        )}
 
         <ul className="mt-4 overflow-hidden card">
           {rows.map((r, i) => (

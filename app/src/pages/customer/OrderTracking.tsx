@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router'
-import { repo, RepoError, useDbVersion } from '../../data/repo'
+import { repo, RepoError, useDbVersion, type Complaint, type ComplaintCategory } from '../../data/repo'
 import type { Order, OrderStatus } from '../../data/types'
 import { money, prettyPhone, timeAgo, waLink } from '../../lib/format'
 import { buyerStatusText, isActive, paymentLabel, paymentStatusLabel, paySplit, timelineSteps } from '../../lib/orderFlow'
@@ -9,7 +9,8 @@ import { linePhoto } from '../../lib/photos'
 import { splitPin } from '../../lib/location'
 import { FoodImage } from '../../components/FoodArt'
 import { Icon, type IconName } from '../../components/Icon'
-import { Button, EmptyState, Field, PageHeader, Row, inputCls } from '../../components/ui'
+import { Badge, Button, EmptyState, Field, PageHeader, Row, inputCls } from '../../components/ui'
+import { PushPrompt } from '../../components/PushPrompt'
 
 const stepIcon: Partial<Record<OrderStatus, IconName>> = {
   PENDING: 'Send',
@@ -129,8 +130,10 @@ export default function OrderTracking() {
             )}
           </section>
 
+          {isActive(order) && <PushPrompt compact title="Get alerts for this order" body="We'll tell you when it's accepted and on the way, even if you close the app." />}
           {order.status === 'PENDING' && <CancelButton id={order.id} />}
           {order.status === 'DELIVERED' && <RateBox order={order} />}
+          {repo.mode === 'live' && order.status !== 'PENDING' && <ProblemBox order={order} />}
         </div>
 
         <aside className="mt-4 lg:sticky lg:top-24 lg:mt-0">
@@ -283,6 +286,104 @@ function RateBox({ order }: { order: Order }) {
       <Button className="mt-3" block disabled={!stars} onClick={() => repo.rateOrder(order.id, stars, text)}>
         Submit rating
       </Button>
+    </section>
+  )
+}
+
+const problemLabels: Record<ComplaintCategory, string> = {
+  LATE: 'It came very late',
+  NOT_DELIVERED: 'It never arrived',
+  WRONG_ITEM: 'Wrong or missing food',
+  QUALITY: 'Food quality / hygiene',
+  PAYMENT: 'Payment problem',
+  OTHER: 'Something else',
+}
+const complaintStatus: Record<Complaint['status'], { label: string; tone: 'amber' | 'blue' | 'green' | 'stone' }> = {
+  OPEN: { label: 'Received', tone: 'amber' },
+  IN_PROGRESS: { label: 'Looking into it', tone: 'blue' },
+  RESOLVED: { label: 'Resolved', tone: 'green' },
+  REJECTED: { label: 'Closed', tone: 'stone' },
+}
+
+/** Report a problem to Zimbo Eats (not the cook). Admins answer in the admin screen; the reply shows here. */
+function ProblemBox({ order }: { order: Order }) {
+  const [list, setList] = useState<Complaint[] | null>(null)
+  const [open, setOpen] = useState(false)
+  const [cat, setCat] = useState<ComplaintCategory>('LATE')
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const load = useCallback(() => void repo.myComplaints(order.id).then(setList, () => setList([])), [order.id])
+  useEffect(load, [load])
+  if (list === null) return null
+  const hasOpen = list.some((c) => c.status === 'OPEN' || c.status === 'IN_PROGRESS')
+
+  return (
+    <section className="card p-5 text-sm">
+      {list.map((c) => (
+        <div key={c.id} className="mb-3 rounded-2xl bg-stone-50 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-bold">{problemLabels[c.category]}</p>
+            <Badge tone={complaintStatus[c.status].tone}>{complaintStatus[c.status].label}</Badge>
+          </div>
+          <p className="mt-1 text-stone-700">{c.description}</p>
+          {c.adminResponse && (
+            <p className="mt-2 rounded-xl bg-white p-2 ring-1 ring-stone-200">
+              <b>Zimbo Eats:</b> {c.adminResponse}
+            </p>
+          )}
+        </div>
+      ))}
+      {!hasOpen &&
+        (!open ? (
+          <button className="flex items-center gap-2 font-bold text-stone-600" onClick={() => setOpen(true)}>
+            <Icon name="Danger" size={18} /> Report a problem with this order
+          </button>
+        ) : (
+          <form
+            className="space-y-3"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              setBusy(true)
+              setErr(null)
+              try {
+                await repo.fileComplaint(order.id, cat, text)
+                setOpen(false)
+                setText('')
+                load()
+              } catch (e2) {
+                setErr(e2 instanceof RepoError ? e2.message : "Couldn't send. Try again.")
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            <p className="font-extrabold">What went wrong?</p>
+            <div className="grid grid-cols-2 gap-2">
+              {(Object.keys(problemLabels) as ComplaintCategory[]).map((k) => (
+                <button
+                  type="button"
+                  key={k}
+                  aria-pressed={cat === k}
+                  onClick={() => setCat(k)}
+                  className={`rounded-xl p-2 text-left text-xs font-bold ${cat === k ? 'bg-brand-50 ring-2 ring-brand-500' : 'bg-stone-50 ring-1 ring-stone-200'}`}
+                >
+                  {problemLabels[k]}
+                </button>
+              ))}
+            </div>
+            <textarea className={inputCls} rows={3} maxLength={1000} value={text} onChange={(e) => setText(e.target.value)} placeholder="Tell us what happened. Zimbo Eats will read this, not just the cook." />
+            {err && <p className="text-red-700">{err}</p>}
+            <div className="grid grid-cols-2 gap-2">
+              <Button type="button" tone="secondary" onClick={() => setOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={busy || text.trim().length < 5}>
+                {busy ? 'Sending…' : 'Send report'}
+              </Button>
+            </div>
+          </form>
+        ))}
     </section>
   )
 }

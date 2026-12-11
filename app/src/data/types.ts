@@ -55,6 +55,7 @@ export interface Cook {
   tags: string[]
   commissionRate: number // 0.10 default; founding-cook override possible
   coverUrl?: string | null // the cook's own kitchen/food photo (uploaded)
+  commissionHold?: boolean // paused automatically: Zimbo Eats fee more than 14 days overdue
 }
 
 export interface MenuItem {
@@ -107,6 +108,7 @@ export interface StatusEvent {
 
 export interface Order {
   id: string
+  buyerId?: string // live mode only (admins use it to suspend a buyer)
   code: string // short human code, e.g. ZE-4K7P
   idempotencyKey: string
   campusId: string

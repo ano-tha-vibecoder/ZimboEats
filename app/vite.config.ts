@@ -4,6 +4,8 @@ import { defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
+  // Crash reports name the deployed commit (Vercel sets VERCEL_GIT_COMMIT_SHA during builds).
+  define: { 'import.meta.env.VITE_RELEASE': JSON.stringify(process.env.VERCEL_GIT_COMMIT_SHA?.slice(0, 12) ?? '') },
   resolve: {
     alias: {
       // react-iconly's `module` entry is a 478 KB single file that can't be tree-shaken.
@@ -34,6 +36,8 @@ export default defineConfig({
       },
       workbox: {
         navigateFallback: '/index.html',
+        // Push + notification-click handlers live in public/push-sw.js.
+        importScripts: ['/push-sw.js'],
         globPatterns: ['**/*.{js,css,html,svg,woff2}'],
         // Food photos: cache on first view so browsing stays fast on campus data bundles.
         runtimeCaching: [

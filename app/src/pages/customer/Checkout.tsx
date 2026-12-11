@@ -4,11 +4,12 @@ import { repo, RepoError, useDbVersion } from '../../data/repo'
 import type { PaymentMethod } from '../../data/types'
 import { useCart } from '../../store/cart'
 import { useSession } from '../../store/session'
-import { money, newId, normaliseZwPhone } from '../../lib/format'
+import { money, newId, normaliseZwPhone, prettyPhone } from '../../lib/format'
 import { paymentLabel } from '../../lib/orderFlow'
 import { dishPhoto } from '../../lib/photos'
 import { DETAILS_MAX, getPin, isHostel, mapsLink, withPin, type Pin } from '../../lib/location'
 import { FoodImage } from '../../components/FoodArt'
+import { EmailSignIn } from '../../components/EmailSignIn'
 import { Icon, type IconName } from '../../components/Icon'
 import { Button, Field, PageHeader, Row, inputCls } from '../../components/ui'
 
@@ -66,6 +67,16 @@ export default function Checkout() {
   // One key per checkout attempt: double-taps and retries can't create two orders (PRD C-12).
   const idemKey = useRef(newId())
   const [placed, setPlaced] = useState(false) // stops the empty-cart redirect racing the jump to the tracking page
+  const needsSignIn = repo.mode === 'live' && repo.auth().isAnonymous
+  // A signed-in buyer on a new phone: fill in the name and number from their last order (once per profile).
+  const profile = repo.profile()
+  const profileKey = profile ? `${profile.fullName}|${profile.phone}` : null
+  const [appliedProfile, setAppliedProfile] = useState<string | null>(null)
+  if (profile && profileKey !== appliedProfile) {
+    setAppliedProfile(profileKey)
+    if (!name && profile.fullName) setName(profile.fullName)
+    if (!phone && profile.phone) setPhone(prettyPhone(profile.phone))
+  }
 
   if (placed) return null
   if (!cook || !Object.keys(qty).length) return <Navigate to="/cart" replace />
@@ -80,6 +91,10 @@ export default function Checkout() {
 
   async function placeOrder() {
     setTouched(true)
+    if (needsSignIn) {
+      document.getElementById('sign-in')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      return
+    }
     if (!valid) return
     setBusy(true)
     setError(null)
@@ -248,6 +263,14 @@ export default function Checkout() {
           </Step>
 
           <Step n={2} icon="User" title="Your details">
+            {needsSignIn ? (
+              <div id="sign-in" className="mb-4 rounded-2xl bg-sky-50/70 p-4 ring-1 ring-sky-100">
+                <p className="mb-3 text-sm font-bold">Sign in with your email to place your order</p>
+                <EmailSignIn compact intro="Your orders, receipts and alerts stay with your account, even if you change phones." />
+              </div>
+            ) : (
+              repo.mode === 'live' && <p className="mb-3 text-xs text-muted">Signed in as {repo.auth().email}</p>
+            )}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Your name" error={touched && !name.trim() ? 'Required' : null}>
                 <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} autoComplete="given-name" placeholder="Tatenda" />
@@ -318,7 +341,7 @@ export default function Checkout() {
               </p>
             )}
             <Button block size="lg" className="mt-4 hidden lg:flex" disabled={busy} onClick={placeOrder}>
-              {busy ? 'Placing order…' : `Place order · ${money(total)}`}
+              {busy ? 'Placing order…' : needsSignIn ? 'Sign in to place order' : `Place order · ${money(total)}`}
             </Button>
             <p className="mt-3 flex items-center justify-center gap-1.5 text-center text-xs text-muted">
               <Icon name="Lock" size={14} /> You only pay after the cook accepts.
@@ -329,7 +352,7 @@ export default function Checkout() {
 
       <div className="fixed inset-x-0 bottom-[4.6rem] z-20 border-t border-black/5 bg-white/95 p-3 backdrop-blur-xl lg:hidden">
         <Button block size="lg" disabled={busy} onClick={placeOrder}>
-          {busy ? 'Placing order…' : `Place order · ${money(total)}`}
+          {busy ? 'Placing order…' : needsSignIn ? 'Sign in to place order' : `Place order · ${money(total)}`}
         </Button>
       </div>
       <div className="h-24 lg:hidden" />
